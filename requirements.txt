@@ -18,10 +18,6 @@ attrs==26.1.0
     # via aiohttp
 certifi==2026.11.20
     # via aiogram
-cffi==2.1.1
-    # via cryptography
-cryptography==51.0.1
-    # via -r requirements.in
 frozenlist==1.8.0
     # via
     #   aiohttp
@@ -30,8 +26,6 @@ greenlet==3.5.6
     # via sqlalchemy
 idna==3.22
     # via yarl
-iniconfig==2.3.1
-    # via pytest
 magic-filter==1.0.12
     # via aiogram
 mako==1.4.3
@@ -42,10 +36,6 @@ multidict==7.3.0
     # via
     #   aiohttp
     #   yarl
-packaging==26.4
-    # via pytest
-pluggy==1.7.0
-    # via pytest
 propcache==0.5.4
     # via
     #   aiohttp
@@ -54,16 +44,12 @@ psycopg==3.3.11
     # via -r requirements.in
 psycopg-binary==3.3.11
     # via psycopg
-pycparser==3.12
-    # via cffi
 pydantic==2.14.4
-    # via aiogram
+    # via
+    #   -r requirements.in
+    #   aiogram
 pydantic-core==2.50.5
     # via pydantic
-pygments==2.21.1
-    # via pytest
-pytest==9.2.0
-    # via -r requirements.in
 sqlalchemy==2.0.59
     # via
     #   -r requirements.in
