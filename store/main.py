@@ -1,0 +1,107 @@
+import argparse
+import asyncio
+import logging
+import time
+
+from aiogram import Bot, Dispatcher, F
+from aiogram.types import CallbackQuery, Message
+from aiogram.utils.token import validate_token
+from sqlalchemy.exc import OperationalError
+
+from store.access import change
+from store.config import Settings
+from store.infra.db import check_schema, database, migrate
+
+
+def build_view(settings, engine):
+    if not settings.demo:
+
+        def maintenance(user, callback=None, request=None):
+            return (
+                "این گزینه دیگر فعال نیست."
+                if callback is not None
+                else "فروشگاه در حال آماده‌سازی است."
+            ), None
+
+        return maintenance
+    from store.demo.service import Store
+    from store.demo.ui import markup, view
+
+    store = Store(engine, settings)
+
+    def demo(user, callback=None, request=None):
+        title, rows = view(store, user, callback or "home", request)
+        return title, markup(rows)
+
+    return demo
+
+
+async def poll(settings, engine):
+    render = build_view(settings, engine)
+    dp = Dispatcher()
+
+    @dp.message(F.chat.type == "private", F.from_user)
+    async def start(m: Message):
+        title, keyboard = await asyncio.to_thread(render, m.from_user.id)
+        await m.answer(title, reply_markup=keyboard)
+
+    @dp.callback_query(F.message.chat.type == "private", F.data)
+    async def click(c: CallbackQuery):
+        await c.answer()
+        title, keyboard = await asyncio.to_thread(render, c.from_user.id, c.data, c.id)
+        await c.message.answer(title, reply_markup=keyboard)
+
+    @dp.errors()
+    async def failed(event):
+        logging.error("Update failed (%s)", type(event.exception).__name__)
+        return True
+
+    async with Bot(settings.token.get_secret_value()) as bot:
+        await dp.start_polling(bot, close_bot_session=False, handle_as_tasks=False)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("action", choices=("migrate", "bootstrap", "check", "run"))
+    action = parser.parse_args().action
+    try:
+        settings = Settings.load(action)
+        if action == "run":
+            validate_token(settings.token.get_secret_value())
+    except Exception:
+        raise SystemExit(
+            "Configuration rejected. Check environment variables."
+        ) from None
+    logging.basicConfig(level=settings.log_level)
+    logging.getLogger("aiogram").disabled = True
+    logging.getLogger("aiogram.dispatcher").setLevel(logging.CRITICAL)
+    try:
+        engine = database(settings)
+        try:
+            for n in range(4):
+                try:
+                    with engine.connect() as c:
+                        if action != "migrate":
+                            check_schema(c, settings)
+                    break
+                except OperationalError:
+                    if n == 3:
+                        raise
+                    time.sleep(2**n)
+            if action == "migrate":
+                migrate(engine, settings)
+            elif action == "bootstrap":
+                change(engine, settings.owner, "bootstrap", settings.owner)
+            elif action == "run":
+                asyncio.run(poll(settings, engine))
+            logging.info("%s succeeded", action)
+        finally:
+            engine.dispose()
+    except Exception as exc:
+        raise SystemExit(
+            f"{action} failed ({type(exc).__name__}). Check database, identity and service configuration."
+        ) from None
+
+
+if __name__ == "__main__":
+    main()
