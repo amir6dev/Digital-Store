@@ -64,6 +64,8 @@ def migrate(engine, s):
         config.attributes.update(connection=c, environment=s.env)
         command.upgrade(config, "head")
         check_schema(c, s)
+        if engine.url.username == "store_migrate" and c.dialect.name == "postgresql":
+            grant_runtime(c, s)
 
 
 def install_identity(op, kind):
@@ -77,3 +79,23 @@ def install_identity(op, kind):
         ),
         dict(kind=kind, env=op.get_context().config.attributes["environment"]),
     )
+
+
+def grant_runtime(c, s):
+    # Only for the dedicated Compose database, after identity validation.
+    c.exec_driver_sql(
+        "GRANT SELECT ON environment_identity, alembic_version TO store_app"
+    )
+    if s.demo:
+        c.exec_driver_sql("GRANT SELECT ON plans TO store_app")
+        c.exec_driver_sql("GRANT SELECT, INSERT ON units TO store_app")
+        c.exec_driver_sql("GRANT SELECT, INSERT, UPDATE ON orders TO store_app")
+    else:
+        c.exec_driver_sql("GRANT SELECT, UPDATE(active) ON stores TO store_app")
+        c.exec_driver_sql(
+            "GRANT SELECT, INSERT ON users, memberships, audit_logs TO store_app"
+        )
+        c.exec_driver_sql(
+            "GRANT SELECT, INSERT, DELETE ON membership_roles TO store_app"
+        )
+    c.exec_driver_sql("GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO store_app")

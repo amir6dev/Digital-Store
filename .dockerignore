@@ -1,0 +1,11 @@
+*
+!requirements.txt
+!store/
+!store/**
+!migrations/
+!migrations/**
+!migrations_core/
+!migrations_core/**
+**/__pycache__
+**/*.pyc
+**/.env*

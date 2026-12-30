@@ -1,0 +1,61 @@
+x-settings: &settings
+  APP_ENV: ${APP_ENV:?APP_ENV required}
+  DEMO_ENABLED: ${DEMO_ENABLED:-false}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+x-runtime: &runtime
+  <<: *settings
+  DATABASE_URL: postgresql+psycopg://store_app:${APP_PASSWORD:?required}@db/store
+x-container: &container
+  build: .
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: store
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
+      APP_PASSWORD: ${APP_PASSWORD:?required}
+      MIGRATION_PASSWORD: ${MIGRATION_PASSWORD:?required}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./deploy/init.sql:/docker-entrypoint-initdb.d/10-init.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "store"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  migrate:
+    <<: *container
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      <<: *settings
+      MIGRATION_DATABASE_URL: postgresql+psycopg://store_migrate:${MIGRATION_PASSWORD:?required}@db/store
+    command: ["migrate"]
+  check:
+    <<: *container
+    environment: *runtime
+    command: ["check"]
+  owner:
+    <<: *container
+    profiles: [admin]
+    environment:
+      <<: *runtime
+      OWNER_ID: ${OWNER_ID:-}
+    command: ["bootstrap"]
+  bot:
+    <<: *container
+    profiles: [telegram]
+    environment:
+      <<: *runtime
+      ADMIN_IDS: ${ADMIN_IDS:-}
+      BOT_TOKEN: ${BOT_TOKEN:-}
+    command: ["run"]
+volumes:
+  pgdata:
