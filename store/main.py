@@ -3,9 +3,6 @@ import asyncio
 import logging
 import time
 
-from aiogram import Bot, Dispatcher, F
-from aiogram.types import CallbackQuery, Message
-from aiogram.utils.token import validate_token
 from sqlalchemy.exc import OperationalError
 
 from store.access import change
@@ -36,7 +33,10 @@ def build_view(settings, engine):
     return demo
 
 
-async def poll(settings, engine):
+def dispatcher(settings, engine):
+    from aiogram import Dispatcher, F
+    from aiogram.types import CallbackQuery, Message
+
     render = build_view(settings, engine)
     dp = Dispatcher()
 
@@ -56,6 +56,13 @@ async def poll(settings, engine):
         logging.error("Update failed (%s)", type(event.exception).__name__)
         return True
 
+    return dp
+
+
+async def poll(settings, engine):
+    from aiogram import Bot
+
+    dp = dispatcher(settings, engine)
     async with Bot(settings.token.get_secret_value()) as bot:
         await dp.start_polling(bot, close_bot_session=False, handle_as_tasks=False)
 
@@ -67,6 +74,8 @@ def main():
     try:
         settings = Settings.load(action)
         if action == "run":
+            from aiogram.utils.token import validate_token
+
             validate_token(settings.token.get_secret_value())
     except Exception:
         raise SystemExit(
