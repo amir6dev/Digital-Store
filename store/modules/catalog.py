@@ -2,7 +2,7 @@
 
 import re
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
@@ -33,6 +33,10 @@ def number(value, minimum=1, maximum=2**63 - 1):
 
 
 def query(c, sql, **params):
+    if c.dialect.name == "sqlite":
+        params = {
+            k: (v.isoformat() if isinstance(v, date) else v) for k, v in params.items()
+        }
     return c.execute(text(sql), params)
 
 

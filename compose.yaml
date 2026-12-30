@@ -49,6 +49,16 @@ services:
       <<: *runtime
       OWNER_ID: ${OWNER_ID:-}
     command: ["bootstrap"]
+  intake:
+    <<: *container
+    profiles: [admin]
+    entrypoint: ["python", "-m", "store.intake"]
+    environment:
+      <<: *runtime
+      OWNER_ID: ${OWNER_ID:-}
+      STOCK_KEY: ${STOCK_KEY:-}
+      STOCK_INDEX_KEY: ${STOCK_INDEX_KEY:-}
+      STOCK_KEY_VERSION: ${STOCK_KEY_VERSION:-1}
   bot:
     <<: *container
     profiles: [telegram]
