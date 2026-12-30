@@ -19,13 +19,17 @@ class Settings(BaseModel):
     def validate_policy(self):
         if self.demo and self.env not in ("dev", "test"):
             raise ValueError("Demo disabled in this environment")
-        if self.admin_ids and (not self.demo or min(self.admin_ids) < 1):
+        if self.admin_ids and (
+            not self.demo or min(self.admin_ids) < 1 or max(self.admin_ids) >= 2**63
+        ):
             raise ValueError("Invalid demo administrators")
         try:
             url = make_url(self.url.get_secret_value())
         except Exception:
             raise ValueError("Invalid database URL") from None
         local = self.env in ("test", "dev") and url.drivername == "sqlite"
+        if local and url.database in (None, "", ":memory:"):
+            raise ValueError("A persistent SQLite file is required")
         if not local and (url.drivername != "postgresql+psycopg" or not url.database):
             raise ValueError("Expected a PostgreSQL psycopg URL")
         return self
@@ -43,7 +47,7 @@ class Settings(BaseModel):
             demo=enabled == "true",
             url=raw["MIGRATION_DATABASE_URL" if migration else "DATABASE_URL"],
             admin_ids=ids.split(",") if ids else (),
-            owner=raw.get("OWNER_ID") or None,
+            owner=raw.get("OWNER_ID") if action == "bootstrap" else None,
             token=raw.get("BOT_TOKEN") if action == "run" else None,
             log_level=raw.get("LOG_LEVEL", "INFO"),
         )

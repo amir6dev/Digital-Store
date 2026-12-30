@@ -34,15 +34,55 @@ def database(settings):
     return engine
 
 
+def check_legacy_demo(c, inspector):
+    # Old installations predate the environment marker. Validate before adoption.
+    expected = {
+        "plans": {"id", "title", "stars"},
+        "units": {"id", "plan", "code", "added_by"},
+        "orders": {
+            "id",
+            "unit",
+            "buyer",
+            "price",
+            "request_id",
+            "state",
+            "created_at",
+            "expires",
+        },
+    }
+    for table, names in expected.items():
+        if {col["name"] for col in inspector.get_columns(table)} != names:
+            raise SchemaError("Unknown demo columns")
+    unique = {
+        idx["name"]: idx["column_names"]
+        for idx in inspector.get_indexes("orders")
+        if idx["unique"]
+    }
+    if unique.get("one_sale") != ["unit"] or unique.get("one_hold") != ["buyer"]:
+        raise SchemaError("Missing reservation constraints")
+    if c.scalar(
+        text(
+            "SELECT 1 FROM units WHERE code IS NULL OR substr(code,1,5) != 'DEMO-' LIMIT 1"
+        )
+    ):
+        raise SchemaError("Unexpected demo stock")
+
+
 def check_schema(c, s, *, migrating=False):
     inspector = inspect(c)
     tables = set(inspector.get_table_names())
-    if not tables and migrating and not inspector.get_view_names():
+    if inspector.get_view_names():
+        raise SchemaError("Unexpected views")
+    if not tables and migrating:
         return
     if "alembic_version" not in tables:
         raise SchemaError("Unknown schema")
-    version = c.scalar(text("select version_num from alembic_version"))
+    versions = c.scalars(text("select version_num from alembic_version")).all()
+    if len(versions) != 1:
+        raise SchemaError("Expected a single migration head")
+    version = versions[0]
     if migrating and s.demo and tables == LEGACY and version == "001":
+        check_legacy_demo(c, inspector)
         return
     expected = LEGACY if s.demo else CORE
     if tables != expected | {IDENTITY} or version != ("002" if s.demo else "core001"):
@@ -60,6 +100,9 @@ def migrate(engine, s):
     with engine.begin() as c:
         if c.dialect.name == "postgresql":
             c.execute(text("SELECT pg_advisory_xact_lock(761400)"))
+        else:
+            # SQLite legacy transaction mode does not start a transaction for DDL.
+            c.exec_driver_sql("BEGIN IMMEDIATE")
         check_schema(c, s, migrating=True)
         config.attributes.update(connection=c, environment=s.env)
         command.upgrade(config, "head")

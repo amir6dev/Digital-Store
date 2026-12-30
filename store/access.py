@@ -9,7 +9,13 @@ class Denied(PermissionError):
     pass
 
 
+def validate_identity(value):
+    if type(value) is not int or not 0 < value < 2**63:
+        raise ValueError("Invalid identity")
+
+
 def roles(c, user):
+    validate_identity(user)
     return set(
         c.scalars(
             text("""SELECT r.role FROM membership_roles r
@@ -60,8 +66,8 @@ def member(c, target):
 def change(engine, actor, action, target):
     if action not in ("bootstrap", "grant_admin", "revoke_admin", "remove_owner"):
         raise ValueError("Invalid command")
-    if any(type(n) is not int or n < 1 or n >= 2**63 for n in (actor, target)):
-        raise ValueError("Invalid identity")
+    validate_identity(actor)
+    validate_identity(target)
     try:
         with engine.begin() as c:
             lock = " FOR UPDATE" if c.dialect.name == "postgresql" else ""
