@@ -1,25 +1,9 @@
 from concurrent.futures import ThreadPoolExecutor
-import os
+
 import pytest
-from alembic import command
-from alembic.config import Config
-from sqlalchemy import create_engine, text
-from store.service import Store
-from store.bot import view, markup
+from sqlalchemy import text
 
-
-@pytest.fixture
-def s(tmp_path, monkeypatch):
-    url = os.getenv("TEST_DATABASE_URL", f"sqlite:///{tmp_path}/store.db")
-    if os.getenv("TEST_DATABASE_URL"):
-        assert url.endswith("/store_ci") and os.getenv("CI")=="true"
-    monkeypatch.setenv("DATABASE_URL", url)
-    cfg = Config("alembic.ini")
-    command.upgrade(cfg, "head")
-    engine = create_engine(url)
-    yield Store(engine, [99])
-    engine.dispose()
-    command.downgrade(cfg, "base")
+from store.demo.ui import markup, view
 
 
 def test_race(s):

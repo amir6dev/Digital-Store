@@ -1,0 +1,79 @@
+from pathlib import Path
+
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import create_engine, event, inspect, text
+
+ROOT = Path(__file__).resolve().parents[2]
+LEGACY = {"plans", "units", "orders", "alembic_version"}
+CORE = {
+    "stores",
+    "users",
+    "memberships",
+    "membership_roles",
+    "audit_logs",
+    "alembic_version",
+}
+IDENTITY = "environment_identity"
+
+
+class SchemaError(RuntimeError):
+    pass
+
+
+def database(settings):
+    engine = create_engine(
+        settings.url.get_secret_value(), hide_parameters=True, pool_pre_ping=True
+    )
+    if engine.dialect.name == "sqlite":
+
+        @event.listens_for(engine, "connect")
+        def foreign_keys(dbapi, record):
+            dbapi.execute("PRAGMA foreign_keys=ON")
+
+    return engine
+
+
+def check_schema(c, s, *, migrating=False):
+    inspector = inspect(c)
+    tables = set(inspector.get_table_names())
+    if not tables and migrating and not inspector.get_view_names():
+        return
+    if "alembic_version" not in tables:
+        raise SchemaError("Unknown schema")
+    version = c.scalar(text("select version_num from alembic_version"))
+    if migrating and s.demo and tables == LEGACY and version == "001":
+        return
+    expected = LEGACY if s.demo else CORE
+    if tables != expected | {IDENTITY} or version != ("002" if s.demo else "core001"):
+        raise SchemaError("Unexpected structure or revision")
+    row = c.execute(text("select kind, environment from environment_identity")).one()
+    if tuple(row) != ("demo" if s.demo else "core", s.env):
+        raise SchemaError("Environment mismatch")
+
+
+def migrate(engine, s):
+    config = Config()
+    config.set_main_option(
+        "script_location", str(ROOT / ("migrations" if s.demo else "migrations_core"))
+    )
+    with engine.begin() as c:
+        if c.dialect.name == "postgresql":
+            c.execute(text("SELECT pg_advisory_xact_lock(761400)"))
+        check_schema(c, s, migrating=True)
+        config.attributes.update(connection=c, environment=s.env)
+        command.upgrade(config, "head")
+        check_schema(c, s)
+
+
+def install_identity(op, kind):
+    op.execute("""CREATE TABLE environment_identity(
+        singleton integer PRIMARY KEY CHECK(singleton=1),
+        kind text NOT NULL, environment text NOT NULL,
+        created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+    op.get_bind().execute(
+        text(
+            "INSERT INTO environment_identity(singleton,kind,environment) VALUES(1,:kind,:env)"
+        ),
+        dict(kind=kind, env=op.get_context().config.attributes["environment"]),
+    )

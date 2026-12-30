@@ -46,5 +46,5 @@ def upgrade():
 
 
 def downgrade():
-    for table in ('orders','units','plans'):
+    for table in ("orders", "units", "plans"):
         op.drop_table(table)

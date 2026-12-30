@@ -1,15 +1,21 @@
 """Demo only. All writes serialize within one small store."""
 
 from uuid import uuid4
+
 from sqlalchemy import text
+
+from store.infra.db import check_schema
 
 
 class Store:
-    def __init__(self, engine, admins=()):
+    def __init__(self, engine, settings):
+        self.settings = settings
         self.engine = engine
-        self.admins = frozenset(admins)
+        self.admins = frozenset(settings.admin_ids)
 
     def run(self, user, action="catalog", key=0, request=None):
+        if not self.settings.demo:
+            raise PermissionError("Demo disabled")
         with self.engine.begin() as conn:
 
             def sql(query, **args):
@@ -22,6 +28,7 @@ class Store:
                 sql("BEGIN IMMEDIATE")
             else:
                 sql("SELECT pg_advisory_xact_lock(761401)")
+            check_schema(conn, self.settings)
             sql(
                 "UPDATE orders SET state='expired' WHERE state='held' AND expires<=clock_timestamp()"
             )

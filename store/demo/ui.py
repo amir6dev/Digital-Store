@@ -1,14 +1,7 @@
-import asyncio
-import os
-from aiogram import Bot, Dispatcher, F
 from aiogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
-    Message,
-    CallbackQuery,
 )
-from sqlalchemy import create_engine
-from store.service import Store
 
 STATUS = {
     "issued": "صادر شده",
@@ -76,28 +69,3 @@ def markup(rows):
             [InlineKeyboardButton(text=t, callback_data=d)] for t, d in rows
         ]
     )
-
-
-async def main():
-    store = Store(
-        create_engine(os.environ["DATABASE_URL"], pool_pre_ping=True),
-        [int(x) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip()],
-    )
-    dp = Dispatcher()
-
-    @dp.message(F.chat.type == "private")
-    async def start(m: Message):
-        title, rows = view(store, m.from_user.id, "home")
-        await m.answer(title, reply_markup=markup(rows))
-
-    @dp.callback_query(F.message.chat.type == "private", F.data)
-    async def click(c: CallbackQuery):
-        await c.answer()
-        title, rows = await asyncio.to_thread(view, store, c.from_user.id, c.data, c.id)
-        await c.message.answer(title, reply_markup=markup(rows))
-
-    await dp.start_polling(Bot(os.environ["BOT_TOKEN"]))
-
-
-if __name__ == "__main__":
-    asyncio.run(main())
