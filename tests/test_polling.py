@@ -12,6 +12,7 @@ from aiohttp import web
 from sqlalchemy import text
 
 from store import main
+from store.access import change
 from store.config import Settings
 from store.infra.db import database, migrate
 
@@ -63,7 +64,40 @@ async def poll_locally(cfg, engine):
             ]
         )
     else:
+        change(engine, 80, "bootstrap", 80)
         feed.append(cb(2, "issue:42"))
+        owner = {**customer, "id": 80}
+        for n, cmd in enumerate(
+            [
+                "/category Tools",
+                "/product 1 | Example | Details",
+                "/plan 1 | TEST30 | Standard | 30 | 90 | 2",
+            ],
+            3,
+        ):
+            feed.append(
+                {
+                    "update_id": n,
+                    "message": {
+                        **msg,
+                        "chat": {"type": "private", "id": 80},
+                        "from": owner,
+                        "text": cmd,
+                    },
+                }
+            )
+        publish = cb(6, "publish:1")
+        publish["callback_query"]["from"] = owner
+        publish["callback_query"]["message"]["chat"] = {"id": 80, "type": "private"}
+        feed.extend(
+            [
+                publish,
+                cb(7, "category:1"),
+                cb(8, "product:1"),
+                cb(9, "show:1"),
+                cb(10, "hide:1"),
+            ]
+        )
     done = asyncio.Event()
     calls = []
     responses = []
@@ -123,7 +157,9 @@ async def poll_locally(cfg, engine):
                     task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
         assert len(responses) == len(feed), (calls, responses)
-        assert calls.count("answerCallbackQuery") == len(feed) - 1
+        assert calls.count("answerCallbackQuery") == sum(
+            "callback_query" in u for u in feed
+        )
         if demo:
             assert "انتخاب پلن" in responses[1]
             assert "رزرو شده" in responses[2]
@@ -139,6 +175,9 @@ async def poll_locally(cfg, engine):
         else:
             assert "آماده‌سازی" in responses[0]
             assert "فعال نیست" in responses[1]
+            assert "قابل مشاهده" in responses[5]
+            assert "Details" in responses[8] and "90 ⭐" in responses[8]
+            assert "دسترسی ندارید" in responses[9]
             assert not any("DEMO-" in m for m in responses)
     finally:
         await runner.cleanup()

@@ -25,11 +25,11 @@ def test_compose_gate():
     assert "BOT_TOKEN" not in services["migrate"]["environment"]
 
 
-def test_offline_telegram_callback():
+def test_offline_telegram_callback(core):
     cfg = Settings(env="prod", url="postgresql+psycopg://localhost/unused")
 
     async def simulate():
-        dp = dispatcher(cfg, None)
+        dp = dispatcher(cfg, core[0])
         user = {"id": 21, "is_bot": False, "first_name": "Demo"}
         msg = {
             "message_id": 1,

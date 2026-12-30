@@ -182,3 +182,175 @@ def test_permissions(shop, vault):
     change(shop, 10, "revoke_admin", 20)
     with pytest.raises(Denied):
         inv.quarantine(shop, 20, 1, True, "supplier")
+
+
+def test_storefront_and_access(shop, vault):
+    from store.catalog_ui import render, screen
+
+    assert not render(shop, 11)[1]
+    assert "دسترسی ندارید" in render(shop, 11, "publish:1")[0]
+    assert "دسترسی ندارید" in render(shop, 11, "admin")[0]
+    assert "مخفی" in render(shop, 10, "plan:1")[0]
+    assert "قابل مشاهده" in render(shop, 10, "publish:1")[0]
+    assert render(shop, 11)[1][0] == ("Tools", "category:1")
+    assert render(shop, 11, "category:1")[1][0] == ("App", "product:1")
+    assert render(shop, 11, "product:1")[1][0][1] == "show:1"
+    assert "ناموجود" in render(shop, 11, "show:1")[0]
+    b = stage(shop, vault, ["never-share", "never-share"])
+    assert "ردیف 2" in render(shop, 10, f"batch:{b}")[0]
+    assert "دسترسی ندارید" in render(shop, 11, f"approve:{b}")[0]
+    assert "ثبت شده 1" in render(shop, 10, f"approve:{b}")[0]
+    assert "1 عدد" in render(shop, 11, "show:1")[0]
+    for route in [
+        "admin",
+        "plan:1",
+        "unit:1",
+        "units:1",
+        "batch:1",
+        "plans",
+        "help",
+        "prices:1",
+        "batches",
+        "low",
+        "categories",
+        "suppliers",
+        "products",
+        "toggle:1:categories",
+    ]:
+        title, markup = screen(shop, 10, route)
+        assert "never-share" not in repr((title, markup))
+        assert "دسترسی ندارید" in render(shop, 11, route)[0]
+    render(shop, 10, "hold:1")
+    assert "ناموجود" in render(shop, 11, "show:1")[0]
+    render(shop, 10, "release:1")
+    render(shop, 10, "disable:1:product")
+    assert "دسترس نیست" in render(shop, 11, "show:1")[0]
+    render(shop, 10, "activate:1:product")
+    render(shop, 10, "hide:1")
+    assert not render(shop, 11)[1]
+
+
+def test_admin_commands(shop):
+    from store.catalog_ui import render
+
+    def send(msg):
+        return render(shop, 10, message=msg)
+
+    send("/category نرم افزار")
+    send("/product 2 | ابزار | توضیح")
+    send("/supplier توزیع")
+    title, _ = send("/plan 2 | CODE2 | آزمایشی | 10 | 99 | 2")
+    assert "99 ⭐" in title
+    assert "110 ⭐" in send("/price 2 | 110 | 1")[0]
+    assert "قدیمی" in send("/price 2 | 130 | 1")[0]
+    send("/edit product | 2 | title | محصول")
+    send("/edit plan | 2 | low_stock | 10")
+    assert "محصول" in render(shop, 10, "plan:2")[0]
+    assert "آستانه 10" in render(shop, 10, "plan:2")[0]
+    assert "تکراری" in send("/category نرم افزار")[0]
+    assert "غیرمجاز" in send("/edit plan | 1 | bogus | 42")[0]
+    assert "دسترسی ندارید" in render(shop, 12, message="/category TEST")[0]
+
+
+def test_local_pipe(shop, url):
+    import subprocess
+    import sys
+
+    cmd = [
+        sys.executable,
+        "-m",
+        "store.intake",
+        "--format",
+        "csv",
+        "--plan",
+        "1",
+        "--supplier",
+        "1",
+        "--reference",
+        "invoice",
+        "--cost",
+        "0.1",
+        "--currency",
+        "EUR",
+    ]
+    env = {
+        **os.environ,
+        "OWNER_ID": "10",
+        "APP_ENV": "test",
+        "DATABASE_URL": url,
+        "STOCK_KEY": "ab" * 32,
+        "STOCK_INDEX_KEY": "cd" * 32,
+        "STOCK_KEY_VERSION": "1",
+        "DEMO_ENABLED": "false",
+        "ADMIN_IDS": "",
+    }
+    res = subprocess.run(
+        cmd,
+        input=b"hidden-demo-key,2099-01-01\nhidden-demo-key\n",
+        env=env,
+        capture_output=True,
+        timeout=30,
+    )
+    assert res.returncode == 0
+    assert b"pending 1 | rejected 1" in res.stdout
+    assert b"hidden-demo-key" not in res.stdout + res.stderr
+    res = subprocess.run(
+        cmd,
+        input=b"hidden-demo-key\n",
+        env={**env, "STOCK_KEY": ""},
+        capture_output=True,
+        timeout=30,
+    )
+    assert res.returncode != 0 and b"hidden-demo-key" not in res.stdout + res.stderr
+
+
+def test_invalid_price_is_atomic(shop):
+    with pytest.raises(cat.Invalid):
+        cat.create(shop, 10, "plan", 1, "other", "Other", 1, 0, 1)
+    with shop.connect() as c:
+        assert len(cat.plans(c, manager=10)) == 1
+
+
+def test_same_code_cannot_supply_another_plan(shop, vault):
+    first = stage(shop, vault, ["same"])
+    inv.decide(shop, 10, first, True)
+    p = cat.create(shop, 10, "plan", 1, "other", "Other", 1, 30, 1)
+    second = inv.stage(shop, 10, vault, p, 1, "INV-2", "9", "EUR", ["same"])
+    with shop.connect() as c:
+        assert inv.summary(c, 10, second)[1] == [(1, "exists")]
+
+
+def test_redacted_error_pages_and_duplicate_approval(shop, vault):
+    from store.catalog_ui import render
+
+    b = stage(shop, vault, ["sensitive"] * 22)
+    title, rows = render(shop, 10, f"batch:{b}")
+    assert "ردیف 2 " in title and "ردیف 22 " not in title
+    assert "sensitive" not in title and any(cb == "batch:1:1" for _, cb in rows)
+    assert "ردیف 22 " in render(shop, 10, "batch:1:1")[0]
+    with ThreadPoolExecutor(2) as pool:
+        assert (
+            list(pool.map(lambda _: inv.decide(shop, 10, b, True), range(2)))
+            == ["confirmed"] * 2
+        )
+    with shop.connect() as c:
+        assert c.scalar(text("select count(*) from inventory_movements")) == 1
+
+
+def test_stock_approval_rollback(shop, vault):
+    from sqlalchemy import event
+
+    b = stage(shop, vault, ["a", "b"])
+
+    def fail(conn, cursor, stmt, parameters, context, many):
+        if "INSERT INTO inventory_movements" in stmt:
+            raise RuntimeError("interrupted")
+
+    event.listen(shop, "before_cursor_execute", fail)
+    with pytest.raises(RuntimeError):
+        inv.decide(shop, 10, b, True)
+    event.remove(shop, "before_cursor_execute", fail)
+    with shop.connect() as c:
+        row, _ = inv.summary(c, 10, b)
+        assert row.pending == 2 and row.received == 0 and row.status == "pending"
+    assert inv.decide(shop, 10, b, True) == "confirmed"

@@ -14,17 +14,6 @@ from store.infra.db import SchemaError, check_schema, database, migrate
 from store.main import build_view
 
 
-@pytest.fixture
-def core(url):
-    cfg = Settings(env="test", url=url)
-    engine = database(cfg)
-    try:
-        migrate(engine, cfg)
-        yield engine, cfg
-    finally:
-        engine.dispose()
-
-
 def test_clean_repeat(core):
     e, s = core
     migrate(e, s)
@@ -63,9 +52,9 @@ def test_missing_environment(monkeypatch):
         Settings.load("check")
 
 
-def test_old_button():
+def test_old_button(core):
     cfg = Settings(env="prod", url="postgresql+psycopg://localhost/unused")
-    render = build_view(cfg, None)
+    render = build_view(cfg, core[0])
     assert render(1)[1] is None
     assert render(1, "issue:42") == ("این گزینه دیگر فعال نیست.", None)
     with pytest.raises(PermissionError):

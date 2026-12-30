@@ -47,3 +47,14 @@ def s(url):
         yield Store(engine, cfg)
     finally:
         engine.dispose()
+
+
+@pytest.fixture
+def core(url):
+    cfg = Settings(env="test", url=url)
+    engine = database(cfg)
+    try:
+        migrate(engine, cfg)
+        yield engine, cfg
+    finally:
+        engine.dispose()

@@ -12,21 +12,18 @@ from store.infra.db import check_schema, database, migrate
 
 def build_view(settings, engine):
     if not settings.demo:
+        from store.catalog_ui import screen
 
-        def maintenance(user, callback=None, request=None):
-            return (
-                "این گزینه دیگر فعال نیست."
-                if callback is not None
-                else "فروشگاه در حال آماده‌سازی است."
-            ), None
+        def catalog(user, callback=None, request=None, message=None):
+            return screen(engine, user, callback, message)
 
-        return maintenance
+        return catalog
     from store.demo.service import Store
     from store.demo.ui import markup, view
 
     store = Store(engine, settings)
 
-    def demo(user, callback=None, request=None):
+    def demo(user, callback=None, request=None, message=None):
         title, rows = view(store, user, callback or "home", request)
         return title, markup(rows)
 
@@ -42,7 +39,9 @@ def dispatcher(settings, engine):
 
     @dp.message(F.chat.type == "private", F.from_user)
     async def start(m: Message):
-        title, keyboard = await asyncio.to_thread(render, m.from_user.id)
+        title, keyboard = await asyncio.to_thread(
+            render, m.from_user.id, message=m.text
+        )
         await m.answer(title, reply_markup=keyboard)
 
     @dp.callback_query(F.message.chat.type == "private", F.data)
