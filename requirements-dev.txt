@@ -36,6 +36,14 @@ certifi==2026.11.20
     # via
     #   -c requirements.txt
     #   aiogram
+cffi==2.1.1
+    # via
+    #   -c requirements.txt
+    #   cryptography
+cryptography==51.0.1
+    # via
+    #   -c requirements.txt
+    #   -r requirements.in
 frozenlist==1.8.0
     # via
     #   -c requirements.txt
@@ -85,6 +93,10 @@ psycopg-binary==3.3.11
     # via
     #   -c requirements.txt
     #   psycopg
+pycparser==3.12
+    # via
+    #   -c requirements.txt
+    #   cffi
 pydantic==2.14.4
     # via
     #   -c requirements.txt

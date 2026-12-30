@@ -14,6 +14,19 @@ CORE = {
     "audit_logs",
     "alembic_version",
 }
+CATALOG = {
+    "categories",
+    "products",
+    "variants",
+    "variant_prices",
+    "suppliers",
+    "purchase_batches",
+    "inventory_items",
+    "inventory_movements",
+    "key_registry",
+    "staged_items",
+    "rejected_rows",
+}
 IDENTITY = "environment_identity"
 
 
@@ -84,8 +97,10 @@ def check_schema(c, s, *, migrating=False):
     if migrating and s.demo and tables == LEGACY and version == "001":
         check_legacy_demo(c, inspector)
         return
-    expected = LEGACY if s.demo else CORE
-    if tables != expected | {IDENTITY} or version != ("002" if s.demo else "core001"):
+    allowed = {"002": LEGACY} if s.demo else {"core002": CORE | CATALOG}
+    if migrating and not s.demo:
+        allowed["core001"] = CORE
+    if version not in allowed or tables != allowed[version] | {IDENTITY}:
         raise SchemaError("Unexpected structure or revision")
     row = c.execute(text("select kind, environment from environment_identity")).one()
     if tuple(row) != ("demo" if s.demo else "core", s.env):
@@ -140,5 +155,15 @@ def grant_runtime(c, s):
         )
         c.exec_driver_sql(
             "GRANT SELECT, INSERT, DELETE ON membership_roles TO store_app"
+        )
+        c.exec_driver_sql(
+            "GRANT SELECT, INSERT, UPDATE ON categories, products, variants, suppliers, purchase_batches TO store_app"
+        )
+        c.exec_driver_sql(
+            "GRANT SELECT, INSERT, UPDATE(state) ON inventory_items TO store_app"
+        )
+        c.exec_driver_sql("GRANT SELECT, INSERT, DELETE ON staged_items TO store_app")
+        c.exec_driver_sql(
+            "GRANT SELECT, INSERT ON variant_prices, inventory_movements, rejected_rows, key_registry TO store_app"
         )
     c.exec_driver_sql("GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO store_app")
