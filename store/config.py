@@ -13,6 +13,7 @@ class Settings(BaseModel):
     admin_ids: tuple[int, ...] = ()
     owner: int | None = Field(default=None, gt=0, le=2**63 - 1)
     token: SecretStr | None = None
+    reservation_minutes: int = Field(default=10, ge=1, le=1440)
     log_level: Literal["INFO", "WARNING", "ERROR"] = "INFO"
 
     @model_validator(mode="after")
@@ -49,6 +50,7 @@ class Settings(BaseModel):
             admin_ids=ids.split(",") if ids else (),
             owner=raw.get("OWNER_ID") if action == "bootstrap" else None,
             token=raw.get("BOT_TOKEN") if action == "run" else None,
+            reservation_minutes=raw.get("RESERVATION_MINUTES", "10"),
             log_level=raw.get("LOG_LEVEL", "INFO"),
         )
         if action == "bootstrap" and (not s.owner or s.demo):

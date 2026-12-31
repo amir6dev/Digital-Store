@@ -17,7 +17,8 @@ from store.main import build_view
 def test_clean_repeat(core):
     e, s = core
     migrate(e, s)
-    assert not set(inspect(e).get_table_names()) & {"plans", "units", "orders"}
+    assert not set(inspect(e).get_table_names()) & {"plans", "units"}
+    assert "buyer_id" in {col["name"] for col in inspect(e).get_columns("orders")}
     with e.connect() as c:
         check_schema(c, s)
         assert not c.scalar(text("select count(*) from users"))

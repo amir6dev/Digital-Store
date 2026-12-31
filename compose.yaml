@@ -1,6 +1,7 @@
 x-settings: &settings
   APP_ENV: ${APP_ENV:?APP_ENV required}
   DEMO_ENABLED: ${DEMO_ENABLED:-false}
+  RESERVATION_MINUTES: ${RESERVATION_MINUTES:-10}
   LOG_LEVEL: ${LOG_LEVEL:-INFO}
 x-runtime: &runtime
   <<: *settings
