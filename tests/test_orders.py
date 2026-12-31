@@ -69,9 +69,9 @@ def test_twenty_buyers_one_code(core):
     )
     assert scalar(e, "SELECT count(*) FROM order_events") == 1
     winner = next(r.order for r in results if r.order)
-    assert orders._utc(winner.expires_at) - orders._utc(winner.created_at) == timedelta(
-        minutes=10
-    )
+    assert orders.as_datetime(winner.expires_at) - orders.as_datetime(
+        winner.created_at
+    ) == timedelta(minutes=10)
     for i, r in zip(tokens, results):
         assert orders.reserve(e, i, tokens[i]) == r
 
@@ -154,7 +154,9 @@ def test_expiry_restart_and_pending_payment(shop, monkeypatch):
         )
     shop.dispose()
     monkeypatch.setattr(
-        orders, "clock", lambda c: orders._utc(b.expires_at) + timedelta(seconds=1)
+        orders,
+        "clock",
+        lambda c: orders.as_datetime(b.expires_at) + timedelta(seconds=1),
     )
     counts = race([lambda: orders.expire_due(shop)] * 3)
     assert sum(counts) == 1
@@ -177,10 +179,10 @@ def test_expiry_restart_and_pending_payment(shop, monkeypatch):
 def test_expiry_boundary_and_abandoned_quote(shop, monkeypatch):
     a = reserve(shop, 20)
     q = orders.prepare(shop, 21, 1)
-    monkeypatch.setattr(orders, "clock", lambda c: orders._utc(a.expires_at))
+    monkeypatch.setattr(orders, "clock", lambda c: orders.as_datetime(a.expires_at))
     assert orders.cancel(shop, 20, a.id).state == "expired"
     monkeypatch.setattr(
-        orders, "clock", lambda c: orders._utc(a.expires_at) + timedelta(days=1)
+        orders, "clock", lambda c: orders.as_datetime(a.expires_at) + timedelta(days=1)
     )
     orders.expire_due(shop)
     assert orders.reserve(shop, 21, q.token).status == "stale"
@@ -220,7 +222,9 @@ def test_fefo_and_configured_deadline(core):
     with e.connect() as c:
         assert cat.plans(c)[0].qty == 3
     a = reserve(e, 55)
-    assert orders._utc(a.expires_at) - orders._utc(a.created_at) == timedelta(days=1)
+    assert orders.as_datetime(a.expires_at) - orders.as_datetime(
+        a.created_at
+    ) == timedelta(days=1)
     assert scalar(e, "SELECT item_id FROM allocations") == 4
 
 
@@ -272,6 +276,7 @@ def test_private_reservation_ui_and_admin_stock(shop):
     quote, actions = button(30, retry[0])
     assert "125 ⭐" in quote
     title, links = button(30, actions[0])
+    assert button(30, "home")[1][0] == links[0]
     assert "پایان رزرو" in title and "125 ⭐" in title
     assert "سفارش فعال" in button(30, "review:1")[0]
     assert "1 عدد" in button(30, "show:1")[0]
@@ -344,7 +349,7 @@ def test_background_expiry(shop, monkeypatch):
     from store.workers import expiry
 
     order = reserve(shop, 26)
-    monkeypatch.setattr(orders, "clock", lambda c: orders._utc(order.expires_at))
+    monkeypatch.setattr(orders, "clock", lambda c: orders.as_datetime(order.expires_at))
 
     async def simulate():
         stop = asyncio.Event()
@@ -403,3 +408,50 @@ def test_inactive_member_cannot_confirm(shop):
     with pytest.raises(Denied):
         orders.reserve(shop, 45, q.token)
     assert scalar(shop, "SELECT count(*) FROM orders") == 0
+
+
+def test_cancel_races_expiry_exactly_once(shop, monkeypatch):
+    item = reserve(shop, 100)
+    monkeypatch.setattr(orders, "clock", lambda c: orders.as_datetime(item.expires_at))
+    race([lambda: orders.cancel(shop, 100, item.id), lambda: orders.expire_due(shop)])
+    assert orders.detail(shop, 100, item.id).state == "expired"
+    assert scalar(shop, "SELECT count(*) FROM order_events") == 2
+    assert (
+        scalar(shop, "SELECT count(*) FROM inventory_movements WHERE action='expire'")
+        == 1
+    )
+    assert (
+        scalar(shop, "SELECT count(*) FROM allocations WHERE released_at IS NULL") == 0
+    )
+
+
+def test_stock_reallocated_without_replaying_old_button(shop):
+    token = orders.prepare(shop, 100, 1).token
+    first = orders.reserve(shop, 100, token).order
+    orders.cancel(shop, 100, first.id)
+    second = reserve(shop, 101)
+    assert scalar(shop, "SELECT count(DISTINCT item_id) FROM allocations") == 1
+    assert orders.reserve(shop, 100, token).order.state == "cancelled"
+    assert orders.cancel(shop, 100, first.id).state == "cancelled"
+    assert orders.detail(shop, 101, second.id).state == "reserved"
+    assert (
+        scalar(shop, "SELECT count(*) FROM allocations WHERE released_at IS NULL") == 1
+    )
+
+
+def test_no_silent_repricing_same_amount(shop):
+    q = orders.prepare(shop, 111, 1)
+    cat.reprice(shop, 10, 1, 125, 1)
+    cat.reprice(shop, 10, 1, 90, 2)
+    assert orders.reserve(shop, 111, q.token).status == "changed"
+    assert scalar(shop, "SELECT count(*) FROM orders") == 0
+    assert reserve(shop, 111).price_version == 3
+
+
+def test_invalid_duration_rejected(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("DATABASE_URL", "sqlite:///unused.db")
+    for value in ("0", "1441", "-1", "unknown"):
+        monkeypatch.setenv("RESERVATION_MINUTES", value)
+        with pytest.raises(ValueError):
+            Settings.load("check")

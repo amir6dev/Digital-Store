@@ -1,6 +1,6 @@
 """Private buyer screens. The server owns the quote, price and order owner."""
 
-from datetime import datetime, timezone
+from datetime import timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from store.modules import orders
@@ -17,7 +17,7 @@ STATUS = {
 
 
 def local_time(value):
-    dt = datetime.fromisoformat(value) if isinstance(value, str) else value
+    dt = orders.as_datetime(value)
     try:
         return (
             dt.astimezone(ZoneInfo("Asia/Tehran")).strftime("%Y-%m-%d %H:%M:%S")

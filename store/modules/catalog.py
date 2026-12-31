@@ -180,17 +180,46 @@ def edit(engine, actor, kind, key, field, value):
 
 
 # Only public attributes are projected. Counts exclude pending, expired and held stock.
-PLANS = """SELECT v.*,p.category_id,p.title AS product,p.description,
+PLAN_FIELDS = """SELECT v.*,p.category_id,p.title AS product,p.description,
     g.title AS category, g.active AND p.active AND v.published AND s.active AS visible,
-    price.stars,price.version,coalesce(inv.qty,0) AS qty
+    price.stars,price.version"""
+PLAN_JOINS = """
     FROM variants v JOIN products p ON p.id=v.product_id
     JOIN categories g ON p.category_id=g.id JOIN stores s ON s.id=g.store_id
     JOIN variant_prices price ON price.variant_id=v.id AND price.version=(
-    SELECT max(version) FROM variant_prices WHERE variant_id=v.id)
+    SELECT max(version) FROM variant_prices WHERE variant_id=v.id)"""
+PLANS = (
+    PLAN_FIELDS
+    + ",coalesce(inv.qty,0) AS qty"
+    + PLAN_JOINS
+    + """
     LEFT JOIN (SELECT b.variant_id,count(*) AS qty FROM inventory_items i
         JOIN purchase_batches b ON i.batch_id=b.id WHERE b.status='confirmed'
         AND i.state='available' AND (i.expires_on IS NULL OR i.expires_on>:today)
         GROUP BY b.variant_id) inv ON inv.variant_id=v.id"""
+)
+
+
+def reservation_plan(c, variant):
+    """Recheck the public offer. Inventory selection does its own locked lookup."""
+    if c.dialect.name == "postgresql":
+        # Admin price writes lock this variant. Read the new version only after
+        # waiting for any concurrent change to the variant or its parents.
+        query(
+            c,
+            """SELECT v.id FROM variants v JOIN products p ON p.id=v.product_id
+            JOIN categories g ON p.category_id=g.id WHERE v.id=:v FOR SHARE OF v,p,g""",
+            v=variant,
+        )
+    return (
+        query(
+            c,
+            f"SELECT * FROM ({PLAN_FIELDS}{PLAN_JOINS} WHERE v.id=:v) listing WHERE visible",
+            v=variant,
+        )
+        .mappings()
+        .first()
+    )
 
 
 def plans(c, *, manager=None, product=None, key=None, low=False):

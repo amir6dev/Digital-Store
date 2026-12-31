@@ -7,6 +7,8 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta
 from typing import NamedTuple
 
+from sqlalchemy.engine import RowMapping
+
 from store.access import Denied, member, validate_identity
 from store.modules import catalog, inventory
 from store.modules.catalog import Invalid, clock, duration, number, query
@@ -23,13 +25,13 @@ DETAIL = """SELECT o.id,o.public_id,o.state,o.created_at,o.expires_at,o.terms_ve
 
 class Result(NamedTuple):
     status: str
-    order: object = None
-    plan: object = None
+    order: RowMapping | None = None
+    plan: RowMapping | None = None
     token: str | None = None
     variant_id: int | None = None
 
 
-def _utc(value):
+def as_datetime(value):
     return value if isinstance(value, datetime) else datetime.fromisoformat(value)
 
 
@@ -55,7 +57,14 @@ def _buyer(engine, user):
         # contention is resolved independently by the inventory row lock.
         if c.dialect.name == "postgresql":
             query(c, "SELECT pg_advisory_xact_lock(:key)", key=-user)
-        buyer = member(c, user)
+        buyer = query(
+            c,
+            """SELECT m.id FROM memberships m JOIN users u ON u.id=m.user_id
+            WHERE m.store_id=1 AND m.active AND u.telegram_id=:user""",
+            user=user,
+        ).scalar()
+        if buyer is None:
+            buyer = member(c, user)
         active = query(
             c,
             f"""SELECT id,state,expires_at FROM orders
@@ -65,7 +74,7 @@ def _buyer(engine, user):
         ).first()
         if active and active.state == "reserved":
             now = clock(c)
-            if _utc(active.expires_at) <= now:
+            if as_datetime(active.expires_at) <= now:
                 _release(c, active.id, now, None)
                 active = None
         yield c, buyer, active.id if active else None
@@ -258,23 +267,12 @@ def reserve(engine, user, token):
 
         if active:
             return finish("existing", active)
-        if c.dialect.name == "postgresql":
-            # Share locks among buyers; wait for any concurrent price or catalog
-            # change, then use a fresh READ COMMITTED statement for the snapshot.
-            query(
-                c,
-                """SELECT v.id FROM variants v JOIN products p ON p.id=v.product_id
-              JOIN categories g ON p.category_id=g.id
-              WHERE v.id=:v FOR SHARE OF v,p,g""",
-                v=req.variant_id,
-            )
-        plans = catalog.plans(c, key=req.variant_id)
+        p = catalog.reservation_plan(c, req.variant_id)
         now = clock(c)
-        if _utc(req.valid_until) <= now:
+        if as_datetime(req.valid_until) <= now:
             return finish("stale")
-        if not plans:
+        if not p:
             return finish("unavailable")
-        p = plans[0]
         if req.quote != _quote(p, c):
             return finish("changed")
         deadline = now + duration(c)
@@ -295,7 +293,7 @@ def cancel(engine, user, oid):
             raise Denied("order_not_found")
         if oid == active and row.state == "reserved":
             now = clock(c)
-            _release(c, oid, now, user if _utc(row.expires_at) > now else None)
+            _release(c, oid, now, user if as_datetime(row.expires_at) > now else None)
         return _detail(c, buyer, oid)
 
 
@@ -325,14 +323,15 @@ def detail(engine, user, oid):
         return result
 
 
-def has_history(c, user):
+def latest(c, user):
+    """Use the buyer index to keep history reachable even with no visible catalog."""
     validate_identity(user)
-    return bool(
-        query(
-            c,
-            """SELECT 1 FROM orders o JOIN memberships m ON o.buyer_id=m.id
-        JOIN users u ON u.id=m.user_id WHERE u.telegram_id=:user AND m.active AND m.store_id=1
-        LIMIT 1""",
-            user=user,
-        ).scalar()
-    )
+    return query(
+        c,
+        """SELECT o.id,o.state,o.expires_at,i.title FROM orders o
+        JOIN order_items i ON i.order_id=o.id
+        JOIN memberships m ON o.buyer_id=m.id JOIN users u ON u.id=m.user_id
+        WHERE u.telegram_id=:user AND m.active AND m.store_id=1
+        ORDER BY o.id DESC LIMIT 1""",
+        user=user,
+    ).first()

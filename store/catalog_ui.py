@@ -8,7 +8,7 @@ from store.access import Denied, roles
 from store.modules import catalog as cat
 from store.modules import inventory as inv
 from store.modules.catalog import Invalid, number, query, require
-from store.modules.orders import has_history
+from store.modules.orders import as_datetime, latest
 from store.order_ui import HISTORY, order_screen, validity
 
 HOME = ("خانه", "home")
@@ -102,8 +102,16 @@ def browse(c, user, route, key, index):
     if roles(c, user) & {"owner", "admin"}:
         count = len(cat.plans(c, manager=user, low=True))
         rows.insert(0, (f"مدیریت · {count} هشدار موجودی", "admin"))
-    if categories or has_history(c, user):
-        rows.append(HISTORY)
+    recent = latest(c, user)
+    if recent and (
+        recent.state == "payment_pending"
+        or (
+            recent.state == "reserved" and as_datetime(recent.expires_at) > cat.clock(c)
+        )
+    ):
+        rows.insert(0, (f"سفارش فعال · {recent.title}", f"order:{recent.id}"))
+    if categories or recent:
+        rows.insert(min(2, len(rows)), HISTORY)
     if not rows:
         return title, []
     return page(title, rows, "home:0", index, ("تازه‌سازی", "home"))
