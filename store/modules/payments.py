@@ -5,7 +5,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 
 from store.access import Denied, audit, roles, validate_identity
-from store.modules import inventory, orders
+from store.modules import delivery, inventory, orders
 from store.modules.catalog import Invalid, clock, label, number, query
 from store.modules.orders import _lock, _transaction, as_datetime
 
@@ -253,6 +253,7 @@ def receipt(c, bot, data):
     inventory.movement(c, o.item_id, data["payer"], "allocate", f"order:{o.id}")
     transition(c, o, "paid", data["payer"], now)
     enqueue(c, "deliver", o.id)
+    delivery.paid(c, o.id, now)
     return "paid"
 
 
@@ -312,12 +313,20 @@ def confirm_refund(engine, user, token):
 
 
 def block_delivery(c, pid):
-    query(
+    job = query(
         c,
-        """UPDATE outbox SET status='blocked' WHERE kind='deliver' AND status='ready'
-        AND reference=(SELECT order_id FROM payments WHERE id=:pid AND disposition='applied')""",
+        """UPDATE outbox SET status='blocked' WHERE kind='deliver' AND status IN ('ready','sending')
+        AND reference=(SELECT order_id FROM payments WHERE id=:pid AND disposition='applied')
+        RETURNING lease""",
         pid=pid,
-    )
+    ).first()
+    if job and job.lease:
+        query(
+            c,
+            "UPDATE delivery_attempts SET outcome='refund',finished_at=:now WHERE lease=:lease AND outcome IS NULL",
+            now=clock(c),
+            lease=job.lease,
+        )
 
 
 def complete_refund(c, p, when):

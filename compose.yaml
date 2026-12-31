@@ -81,5 +81,14 @@ services:
       PAY_SUPPORT: ${PAY_SUPPORT:-}
       BOT_TOKEN: ${BOT_TOKEN:-}
     command: ["webhook"]
+  delivery:
+    <<: *container
+    profiles: [payments]
+    environment:
+      <<: *runtime
+      STARS_MODE: ${STARS_MODE:-off}
+      BOT_TOKEN: ${BOT_TOKEN:-}
+      DELIVERY_KEYS: ${DELIVERY_KEYS:-}
+    command: ["deliver"]
 volumes:
   pgdata:

@@ -44,6 +44,15 @@ FINANCE = {
     "outbox",
     "daily_reports",
 }
+DELIVERY = {
+    "documents",
+    "order_files",
+    "manual_tasks",
+    "delivery_attempts",
+    "resend_requests",
+    "tickets",
+    "ticket_events",
+}
 IDENTITY = "environment_identity"
 
 
@@ -121,11 +130,14 @@ def check_schema(c, s, *, migrating=False):
         check_legacy_demo(c, inspector)
         return
     allowed = (
-        {"002": LEGACY} if s.demo else {"core004": CORE | CATALOG | ORDERS | FINANCE}
+        {"002": LEGACY}
+        if s.demo
+        else {"core005": CORE | CATALOG | ORDERS | FINANCE | DELIVERY}
     )
     if migrating and not s.demo:
         allowed["core001"] = CORE
         allowed["core002"] = CORE | CATALOG
+        allowed["core004"] = CORE | CATALOG | ORDERS | FINANCE
         allowed["core003"] = CORE | CATALOG | ORDERS
     if version not in allowed or tables != allowed[version] | {IDENTITY}:
         raise SchemaError("Unexpected structure or revision")
@@ -214,5 +226,17 @@ def grant_runtime(c, s):
         )
         c.exec_driver_sql(
             "GRANT SELECT, INSERT, UPDATE ON refunds, outbox, daily_reports TO store_app"
+        )
+        c.exec_driver_sql(
+            "GRANT SELECT, INSERT ON documents, order_files, resend_requests, ticket_events TO store_app"
+        )
+        c.exec_driver_sql(
+            "GRANT SELECT, INSERT, UPDATE(operator_id,proof,activated_at,alert_after,alerts) ON manual_tasks TO store_app"
+        )
+        c.exec_driver_sql(
+            "GRANT SELECT, INSERT, UPDATE(outcome,message_id,finished_at) ON delivery_attempts TO store_app"
+        )
+        c.exec_driver_sql(
+            "GRANT SELECT, INSERT, UPDATE(team,state,updated_at) ON tickets TO store_app"
         )
     c.exec_driver_sql("GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO store_app")

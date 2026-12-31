@@ -69,6 +69,10 @@ def change(engine, actor, action, target):
         "grant_admin",
         "revoke_admin",
         "remove_owner",
+        "grant_support",
+        "revoke_support",
+        "grant_operator",
+        "revoke_operator",
         "grant_finance",
         "revoke_finance",
     ):
@@ -101,7 +105,7 @@ def change(engine, actor, action, target):
             if action == "remove_owner":
                 # Phase one supports exactly one owner; no transfer via role commands.
                 raise Denied("last_owner")
-            if action in ("revoke_admin", "revoke_finance"):
+            if action.startswith("revoke_"):
                 result = c.execute(
                     text("""DELETE FROM membership_roles WHERE role=:role
                     AND membership_id IN (SELECT m.id FROM memberships m JOIN users u

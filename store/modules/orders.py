@@ -158,6 +158,8 @@ def _quote(p, c):
             p.duration_days,
             p.version,
             p.stars,
+            p.get("delivery_kind", "license"),
+            p.get("file_version"),
             TERMS_VERSION,
             duration(c).total_seconds(),
         ],
@@ -205,7 +207,7 @@ def _create(c, buyer, user, p, item, now, deadline):
         c,
         """INSERT INTO order_items(order_id,variant_id,sku,product,title,description,
         duration_days,delivery,currency,stars,price_version)
-        VALUES(:oid,:variant,:sku,:product,:title,:description,:days,'license','XTR',:stars,:version)""",
+        VALUES(:oid,:variant,:sku,:product,:title,:description,:days,:kind,'XTR',:stars,:version)""",
         oid=oid,
         variant=p.id,
         sku=p.sku,
@@ -213,9 +215,18 @@ def _create(c, buyer, user, p, item, now, deadline):
         title=p.title,
         description=p.description,
         days=p.duration_days,
+        kind=p.get("delivery_kind", "license"),
         stars=p.stars,
         version=p.version,
     )
+    if p.get("delivery_kind") == "file":
+        query(
+            c,
+            "INSERT INTO order_files(order_id,variant_id,version) VALUES(:oid,:v,:ver)",
+            oid=oid,
+            v=p.id,
+            ver=p.file_version,
+        )
     query(
         c,
         "INSERT INTO allocations(order_id,item_id,reserved_at) VALUES(:oid,:item,:now)",

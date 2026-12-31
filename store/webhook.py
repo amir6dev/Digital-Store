@@ -136,6 +136,10 @@ def application(settings, engine, bot):
 
 
 async def serve(settings, engine, action, report_day=None):
+    if action == "deliver":
+        from store.workers import delivery
+
+        keys = delivery.keyring(settings.delivery_keys.get_secret_value())
     test = settings.stars_mode == "test"
     session = AiohttpSession(api=TEST if test else PRODUCTION, timeout=20)
     async with Bot(settings.token.get_secret_value(), session=session) as bot:
@@ -143,6 +147,9 @@ async def serve(settings, engine, action, report_day=None):
         if identity.id != bot.id:
             raise RuntimeError("Telegram account mismatch")
         await asyncio.to_thread(pay.bind, engine, bot.id, test)
+        if action == "deliver":
+            await delivery.run(engine, bot, keys)
+            return
         if action == "register-webhook":
             if not await bot.set_webhook(
                 url=settings.webhook_url,

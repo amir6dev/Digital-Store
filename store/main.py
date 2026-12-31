@@ -94,6 +94,7 @@ def main():
             "webhook",
             "register-webhook",
             "reconcile",
+            "deliver",
         ),
     )
     parser.add_argument("--day")
@@ -105,7 +106,7 @@ def main():
         settings = Settings.load(action)
         if action == "expire" and settings.demo:
             raise ValueError("Core only")
-        if action in ("run", "webhook", "register-webhook", "reconcile"):
+        if action in ("run", "webhook", "register-webhook", "reconcile", "deliver"):
             from aiogram.utils.token import validate_token
 
             validate_token(settings.token.get_secret_value())
@@ -137,7 +138,7 @@ def main():
                 from store.modules.orders import expire_due
 
                 logging.info("Released %s reservations", expire_due(engine))
-            elif action in ("webhook", "register-webhook", "reconcile"):
+            elif action in ("webhook", "register-webhook", "reconcile", "deliver"):
                 from store.webhook import serve
 
                 asyncio.run(serve(settings, engine, action, args.day))

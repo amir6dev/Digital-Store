@@ -17,6 +17,7 @@ class Settings(BaseModel):
     token: SecretStr | None = None
     reservation_minutes: int = Field(default=10, ge=1, le=1440)
     stars_mode: Literal["off", "test", "live"] = "off"
+    delivery_keys: SecretStr | None = None
     webhook_secret: SecretStr | None = None
     webhook_url: str | None = None
     support: str | None = None
@@ -27,6 +28,7 @@ class Settings(BaseModel):
         if self.stars_mode != "off":
             if self.demo or (self.stars_mode == "live") != (self.env == "prod"):
                 raise ValueError("Invalid Stars environment")
+        if self.stars_mode != "off" and self.delivery_keys is None:
             if not self.webhook_secret or not re.fullmatch(
                 r"[a-zA-Z0-9_-]{32,256}", self.webhook_secret.get_secret_value()
             ):
@@ -64,6 +66,7 @@ class Settings(BaseModel):
     @classmethod
     def load(cls, action):
         webhook = action in ("webhook", "register-webhook", "reconcile")
+        worker = action == "deliver"
         migration = action == "migrate"
         raw = os.environ
         enabled = raw.get("DEMO_ENABLED", "false").lower()
@@ -76,10 +79,13 @@ class Settings(BaseModel):
             url=raw["MIGRATION_DATABASE_URL" if migration else "DATABASE_URL"],
             admin_ids=ids.split(",") if ids else (),
             owner=raw.get("OWNER_ID") if action == "bootstrap" else None,
-            token=raw.get("BOT_TOKEN") if action == "run" or webhook else None,
+            token=raw.get("BOT_TOKEN")
+            if action == "run" or webhook or worker
+            else None,
             stars_mode=raw.get("STARS_MODE", "off")
-            if webhook or action == "run"
+            if webhook or worker or action == "run"
             else "off",
+            delivery_keys=raw.get("DELIVERY_KEYS") if worker else None,
             webhook_secret=raw.get("WEBHOOK_SECRET") if webhook else None,
             webhook_url=raw.get("WEBHOOK_URL") if webhook else None,
             support=raw.get("PAY_SUPPORT") if webhook else None,
@@ -88,10 +94,12 @@ class Settings(BaseModel):
         )
         if action == "bootstrap" and (not s.owner or s.demo):
             raise ValueError("Core owner required")
-        if webhook and s.stars_mode == "off":
+        if worker and not s.delivery_keys:
+            raise ValueError("Delivery keys required")
+        if (worker or webhook) and s.stars_mode == "off":
             raise ValueError("Stars mode required")
         if action == "run" and s.stars_mode != "off":
             raise ValueError("Use webhook for payments")
-        if (action == "run" or webhook) and (not s.token or s.env == "test"):
+        if (action == "run" or webhook or worker) and (not s.token or s.env == "test"):
             raise ValueError("Bot token required outside test")
         return s
