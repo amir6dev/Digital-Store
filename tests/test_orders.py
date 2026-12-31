@@ -250,3 +250,156 @@ def test_existing_core002_stock_upgrade(url):
         assert scalar(engine, "SELECT item_id FROM allocations") == 2
     finally:
         engine.dispose()
+
+
+def test_private_reservation_ui_and_admin_stock(shop):
+    from store.catalog_ui import render, screen
+
+    def button(user, route):
+        title, markup = screen(shop, user, route)
+        assert "secret" not in repr((title, markup))
+        buttons = [row[0].callback_data for row in markup.inline_keyboard]
+        assert all(len(key.encode()) <= 64 for key in buttons)
+        return title, buttons
+
+    quote, actions = button(30, "review:1")
+    assert "90 ⭐" in quote and "10 دقیقه" in quote
+    token = actions[0]
+    assert "معتبر نیست" in button(31, token)[0]
+    cat.reprice(shop, 10, 1, 125, 1)
+    changed, retry = button(30, token)
+    assert "تغییر" in changed
+    quote, actions = button(30, retry[0])
+    assert "125 ⭐" in quote
+    title, links = button(30, actions[0])
+    assert "پایان رزرو" in title and "125 ⭐" in title
+    assert "سفارش فعال" in button(30, "review:1")[0]
+    assert "1 عدد" in button(30, "show:1")[0]
+    assert "رزرو شده" in render(shop, 10, "units:1")[1][0][0]
+    assert "در رزرو مشتری" in button(10, "unit:1")[0]
+    assert "hold:1" not in button(10, "unit:1")[1]
+    assert "دسترسی ندارید" in button(31, links[1])[0]
+    assert "دسترسی ندارید" in button(31, links[0])[0]
+    cat.edit(shop, 10, "plan", 1, "published", 0)
+    assert "orders" in button(30, "home")[1]
+    assert render(shop, 30, message="/orders")[1][0][1] == links[0]
+    assert title == button(30, links[0])[0]
+    assert "لغو شده" in button(30, links[1])[0]
+    assert "لغو شده" in button(30, actions[0])[0]
+
+
+def test_dispatcher_order_callbacks(shop):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from aiogram import Bot
+    from aiogram.types import Update
+
+    from store.main import dispatcher
+
+    async def simulate():
+        dp = dispatcher(Settings(env="test", url="sqlite:///unused.db"), shop)
+        user = {"id": 37, "is_bot": False, "first_name": "Demo"}
+        msg = {
+            "date": 1760000000,
+            "message_id": 12,
+            "chat": {"type": "private", "id": 37},
+            "text": "Demo",
+            "from": user,
+        }
+        async with Bot("123456:offline_test") as bot:
+            send = AsyncMock(return_value=True)
+            bot.session.make_request = send
+
+            async def click(i, key):
+                payload = {
+                    "id": str(i),
+                    "message": msg,
+                    "from": user,
+                    "chat_instance": "test",
+                    "data": key,
+                }
+                await dp.feed_update(
+                    bot,
+                    Update.model_validate({"update_id": i, "callback_query": payload}),
+                )
+                return send.await_args.args[1]
+
+            quote = await click(1, "review:1")
+            confirm = quote.reply_markup.inline_keyboard[0][0].callback_data
+            order = await click(2, confirm)
+            assert "رزرو شده" in order.text
+            assert (await click(3, confirm)).text == order.text
+            cancel = order.reply_markup.inline_keyboard[1][0].callback_data
+            assert "لغو شده" in (await click(4, cancel)).text
+            assert "سفارش‌های من" in (await click(5, "orders")).text
+            assert "secret" not in repr(send.await_args_list)
+
+    asyncio.run(simulate())
+
+
+def test_background_expiry(shop, monkeypatch):
+    import asyncio
+
+    from store.workers import expiry
+
+    order = reserve(shop, 26)
+    monkeypatch.setattr(orders, "clock", lambda c: orders._utc(order.expires_at))
+
+    async def simulate():
+        stop = asyncio.Event()
+        task = asyncio.create_task(expiry.run(shop, stop, interval=0.02))
+        try:
+            async with asyncio.timeout(5):
+                while scalar(shop, "SELECT state FROM orders") != "expired":
+                    await asyncio.sleep(0.02)
+        finally:
+            stop.set()
+            await task
+
+    asyncio.run(simulate())
+    assert scalar(shop, "SELECT count(*) FROM order_events WHERE event='expired'") == 1
+
+
+def test_order_history_page_boundaries(shop):
+    from store.catalog_ui import render
+
+    for _ in range(11):
+        o = reserve(shop, 35)
+        orders.cancel(shop, 35, o.id)
+    first = render(shop, 35, "orders")[1]
+    second = render(shop, 35, "orders:1")[1]
+    assert first[0][1] == f"order:{o.id}"
+    assert ("صفحه بعد", "orders:1") in first
+    assert second[0][1] == "order:1" and ("صفحه قبل", "orders:0") in second
+
+
+def test_row_lock_skips_busy_first_item(shop):
+    if shop.dialect.name == "postgresql":
+        q = orders.prepare(shop, 41, 1)
+        with shop.begin() as locker:
+            locker.execute(text("SELECT id FROM inventory_items WHERE id=1 FOR UPDATE"))
+            with ThreadPoolExecutor(1) as pool:
+                future = pool.submit(orders.reserve, shop, 41, q.token)
+                try:
+                    assert future.result(timeout=5).status == "reserved"
+                finally:
+                    locker.rollback()
+        assert scalar(shop, "SELECT item_id FROM allocations") == 2
+    else:
+        inv.quarantine(shop, 10, 1, True, "quality")
+        reserve(shop, 41)
+        assert scalar(shop, "SELECT item_id FROM allocations") == 2
+
+
+def test_inactive_member_cannot_confirm(shop):
+    q = orders.prepare(shop, 45, 1)
+    with shop.begin() as c:
+        c.execute(
+            text(
+                "UPDATE memberships SET active=false WHERE user_id=(SELECT id FROM users WHERE telegram_id=45)"
+            )
+        )
+    with pytest.raises(Denied):
+        orders.reserve(shop, 45, q.token)
+    assert scalar(shop, "SELECT count(*) FROM orders") == 0

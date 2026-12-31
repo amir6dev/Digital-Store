@@ -26,6 +26,7 @@ class Result(NamedTuple):
     order: object = None
     plan: object = None
     token: str | None = None
+    variant_id: int | None = None
 
 
 def _utc(value):
@@ -165,7 +166,7 @@ def prepare(engine, user, variant):
             return Result("unavailable")
         p = plans[0]
         if not p.qty:
-            return Result("sold_out")
+            return Result("sold_out", variant_id=p.id)
         token = secrets.token_hex(16)
         query(
             c,
@@ -234,7 +235,9 @@ def reserve(engine, user, token):
             return Result("stale")
         if req.result:
             return Result(
-                req.result, _detail(c, buyer, req.order_id) if req.order_id else None
+                req.result,
+                _detail(c, buyer, req.order_id) if req.order_id else None,
+                variant_id=req.variant_id,
             )
 
         def finish(status, oid=None):
@@ -247,7 +250,11 @@ def reserve(engine, user, token):
                 token=token,
                 buyer=buyer,
             )
-            return Result(status, _detail(c, buyer, oid) if oid else None)
+            return Result(
+                status,
+                _detail(c, buyer, oid) if oid else None,
+                variant_id=req.variant_id,
+            )
 
         if active:
             return finish("existing", active)
@@ -316,3 +323,16 @@ def detail(engine, user, oid):
         if not result:
             raise Denied("order_not_found")
         return result
+
+
+def has_history(c, user):
+    validate_identity(user)
+    return bool(
+        query(
+            c,
+            """SELECT 1 FROM orders o JOIN memberships m ON o.buyer_id=m.id
+        JOIN users u ON u.id=m.user_id WHERE u.telegram_id=:user AND m.active AND m.store_id=1
+        LIMIT 1""",
+            user=user,
+        ).scalar()
+    )

@@ -8,6 +8,8 @@ from store.access import Denied, roles
 from store.modules import catalog as cat
 from store.modules import inventory as inv
 from store.modules.catalog import Invalid, number, query, require
+from store.modules.orders import has_history
+from store.order_ui import HISTORY, order_screen, validity
 
 HOME = ("خانه", "home")
 ADMIN = ("مدیریت", "admin")
@@ -46,12 +48,12 @@ def page(title, rows, route, index=0, back=HOME):
 
 
 def card(p):
-    duration = f"{p.duration_days} روز" if p.duration_days else "بدون محدودیت زمانی"
+    duration = validity(p.duration_days)
     stock = f"{p.qty} عدد" if p.qty else "ناموجود"
     return (
         f"{p.category} / {p.product}\n{p.title}\n{p.description}\n\n"
         f"اعتبار مجوز · {duration}\nقیمت · {p.stars} ⭐\nموجودی · {stock}\n"
-        "نوع محصول · کد لایسنس یکتا\nخرید هنوز فعال نیست."
+        "نوع محصول · کد لایسنس یکتا\nپرداخت و تحویل هنوز فعال نیست."
     )
 
 
@@ -60,7 +62,13 @@ def browse(c, user, route, key, index):
         rows = cat.plans(c, key=key)
         if not rows:
             raise Invalid("این پلن دیگر در دسترس نیست.")
-        return card(rows[0]), [("پلن‌ها", f"product:{rows[0].product_id}"), HOME]
+        p = rows[0]
+        buttons = (
+            [("بررسی شرایط و رزرو", f"review:{p.id}")]
+            if p.qty
+            else [("تازه‌سازی موجودی", f"show:{p.id}")]
+        )
+        return card(p), buttons + [HISTORY, ("پلن‌ها", f"product:{p.product_id}"), HOME]
     if route == "product":
         plans = cat.plans(c, product=key)
         if not plans:
@@ -94,6 +102,8 @@ def browse(c, user, route, key, index):
     if roles(c, user) & {"owner", "admin"}:
         count = len(cat.plans(c, manager=user, low=True))
         rows.insert(0, (f"مدیریت · {count} هشدار موجودی", "admin"))
+    if categories or has_history(c, user):
+        rows.append(HISTORY)
     if not rows:
         return title, []
     return page(title, rows, "home:0", index, ("تازه‌سازی", "home"))
@@ -252,7 +262,9 @@ def manage(c, user, route, key, index):
         for i in units:
             expired = i.expires_on and inv.parse_date(i.expires_on) <= cat.today()
             state = (
-                "منقضی"
+                "رزرو شده"
+                if i.state == "reserved"
+                else "منقضی"
                 if expired
                 else "قرنطینه"
                 if i.state == "quarantined"
@@ -283,6 +295,9 @@ def manage(c, user, route, key, index):
             if held
             else [("قرنطینه · بررسی کیفیت", f"hold:{key}")]
         )
+        if i.state == "reserved":
+            title += "\nدر رزرو مشتری"
+            rows = []
         return title, rows + [("واحدهای انبار", f"units:{i.variant_id}"), ADMIN]
     raise Invalid("این گزینه دیگر فعال نیست.")
 
@@ -299,6 +314,8 @@ def command(engine, user, message):
         "price": 3,
         "edit": 4,
     }
+    if name == "orders":
+        return "orders"
     if name not in arity:
         return "admin" if name == "admin" else "home"
     if len(args) != arity[name]:
@@ -318,6 +335,8 @@ def render(engine, user, data=None, message=None):
         if message and message.startswith("/"):
             data = command(engine, user, message)
         route, raw, extra = ((data or "home").split(":") + ["", ""])[:3]
+        if route in ("review", "confirm", "orders", "order", "cancelorder"):
+            return order_screen(engine, user, data)
         key = number(raw or "0", 0)
         if route in ("publish", "hide"):
             cat.edit(engine, user, "plan", key, "published", int(route == "publish"))

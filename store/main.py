@@ -63,15 +63,28 @@ async def poll(settings, engine):
 
     dp = dispatcher(settings, engine)
     async with Bot(settings.token.get_secret_value()) as bot:
-        await dp.start_polling(bot, close_bot_session=False, handle_as_tasks=False)
+        from store.workers.expiry import run as sweep
+
+        stop = asyncio.Event()
+        worker = None if settings.demo else asyncio.create_task(sweep(engine, stop))
+        try:
+            await dp.start_polling(bot, close_bot_session=False, handle_as_tasks=False)
+        finally:
+            stop.set()
+            if worker:
+                await worker
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("migrate", "bootstrap", "check", "run"))
+    parser.add_argument(
+        "action", choices=("migrate", "bootstrap", "check", "run", "expire")
+    )
     action = parser.parse_args().action
     try:
         settings = Settings.load(action)
+        if action == "expire" and settings.demo:
+            raise ValueError("Core only")
         if action == "run":
             from aiogram.utils.token import validate_token
 
@@ -100,6 +113,10 @@ def main():
                 migrate(engine, settings)
             elif action == "bootstrap":
                 change(engine, settings.owner, "bootstrap", settings.owner)
+            elif action == "expire":
+                from store.modules.orders import expire_due
+
+                logging.info("Released %s reservations", expire_due(engine))
             elif action == "run":
                 asyncio.run(poll(settings, engine))
             logging.info("%s succeeded", action)
