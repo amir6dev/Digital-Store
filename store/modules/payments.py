@@ -46,11 +46,12 @@ def _order(c, oid):
     return query(
         c,
         """SELECT o.id,o.state,o.expires_at,o.public_id,u.telegram_id,
-      s.active AND m.active AS enabled,t.product,t.title,t.stars,t.variant_id,
+      s.active AND m.active AS enabled,v.published,t.product,t.title,t.stars,t.variant_id,
       a.item_id, a.released_at, i.state AS stock,i.expires_on,b.variant_id AS stock_variant,
       f.checkout_id,f.payload,f.bot_id FROM orders o
       JOIN memberships m ON m.id=o.buyer_id JOIN stores s ON s.id=m.store_id
       JOIN users u ON u.id=m.user_id JOIN order_items t ON t.order_id=o.id
+      JOIN variants v ON v.id=t.variant_id
       LEFT JOIN allocations a ON a.order_id=o.id
       LEFT JOIN inventory_items i ON i.id=a.item_id
       LEFT JOIN purchase_batches b ON b.id=i.batch_id
@@ -97,6 +98,7 @@ def _eligible(o, now, payer):
     return (
         o
         and o.state == "reserved"
+        and o.published
         and as_datetime(o.expires_at) > now
         and not _problem(o, now, payer, "XTR", o.stars)
     )

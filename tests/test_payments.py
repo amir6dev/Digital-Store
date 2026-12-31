@@ -375,3 +375,59 @@ def test_daily_discrepancies_and_pagination(shop):
     assert [data["charge"], "receipt", "mismatch"] in report["issues"]
     assert report["balance_difference_nano"] == 25
     assert bot.get_star_transactions.await_args.kwargs["offset"] == 100
+
+
+def test_reconciliation_details_are_private(shop):
+    import json
+
+    from store.billing_ui import dashboard, discrepancies
+    from store.modules.catalog import clock, query
+
+    current = approve(shop)[1]
+    apply(shop, 2, "paid", current)
+    with shop.begin() as c:
+        report = dict(
+            day="2026-12-30",
+            received=90,
+            refunded=0,
+            net=90,
+            issues=[["charge1", "receipt", "local_only"]],
+            duplicates=0,
+            unrelated=0,
+            balance_difference_nano=0,
+        )
+        query(
+            c,
+            "INSERT INTO daily_reports(day,result,checked_at) VALUES(:day,:result,:now)",
+            day=clock(c).date(),
+            result=json.dumps(report),
+            now=clock(c),
+        )
+    with pytest.raises(Denied):
+        discrepancies(shop, USER, 0)
+    assert ("جزئیات مغایرت‌ها", "issues:0") in dashboard(shop, 10, 0)[1]
+    assert "پرداخت #1" in discrepancies(shop, 10, 0)[0]
+
+
+def test_hidden_variant_prevents_new_checkout(shop):
+    from store.modules import catalog
+
+    _, data = offer(shop)
+    catalog.edit(shop, 10, "plan", 1, "published", 0)
+    assert apply(shop, 1, "checkout", dict(data, query_id="closed")) == "reject"
+
+
+def test_repeated_invoice_worker_failure_is_bounded(shop):
+    import asyncio
+
+    from store.workers.billing import send_one
+
+    offer(shop)
+    bot = fake_bot()
+    bot.send_invoice.side_effect = TimeoutError()
+    for _ in range(7):
+        asyncio.run(send_one(shop, bot))
+        with shop.begin() as c:
+            c.execute(text("UPDATE outbox SET available_at='2001-01-01'"))
+    assert bot.send_invoice.await_count == 5
+    assert scalar(shop, "SELECT status FROM outbox") == "failed"

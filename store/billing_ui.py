@@ -9,6 +9,25 @@ from store.modules import payments
 from store.modules.catalog import Invalid, number, query
 from store.order_ui import HISTORY, HOME
 
+REASONS = {
+    "valid": "ثبت شده",
+    "second_payment": "پرداخت دوم",
+    "amount_or_currency": "مغایرت مبلغ یا ارز",
+    "payer": "مغایرت پرداخت‌کننده",
+    "late": "دیرهنگام",
+    "unmatched": "فاقد فاکتور",
+    "not_approved": "بدون تأیید اولیه",
+    "allocation": "مغایرت انبار",
+    "inactive": "غیرفعال",
+}
+REFUNDS = {
+    "draft": "پیش‌نویس",
+    "queued": "در صف",
+    "sending": "در حال ارسال",
+    "unknown": "نتیجه نامعلوم",
+    "confirmed": "مسترد شد",
+}
+
 
 def dashboard(engine, user, page):
     with engine.connect() as c:
@@ -26,6 +45,10 @@ def dashboard(engine, user, page):
         pending = query(
             c, "SELECT count(*) FROM orders WHERE state='payment_pending'"
         ).scalar()
+        conflicts = query(
+            c,
+            "SELECT count(*) FROM inbox WHERE result IN ('unmatched_refund','conflict')",
+        ).scalar()
         failed = query(
             c, "SELECT count(*) FROM outbox WHERE status IN ('failed','unknown')"
         ).scalar()
@@ -33,6 +56,8 @@ def dashboard(engine, user, page):
         "امور مالی",
         f"در انتظار نتیجه پرداخت · {pending} | کارهای نیازمند بررسی · {failed}",
     ]
+    if conflicts:
+        lines.append(f"رویدادهای متعارض یا استرداد بدون رسید · {conflicts}")
     if report:
         r = json.loads(report)
         lines.extend(
@@ -42,19 +67,55 @@ def dashboard(engine, user, page):
                 f"مغایرت تراکنش‌ها · {len(r['issues'])} | اختلاف موجودی به نانو‌استار · {r['balance_difference_nano']}",
             ]
         )
+        lines.append(
+            f"رکورد تکراری · {r['duplicates']} | سایر تراکنش‌ها · {r['unrelated']}"
+        )
     lines.append(
         "برای ثبت درخواست استرداد، شماره پرداخت و دلیل را بفرستید. نمونه\n/refund 12 | درخواست مشتری"
     )
     for p in rows[:10]:
         lines.append(
-            f"#{p.id} · {p.public_id or 'بدون سفارش'} · {p.amount} {p.currency} · {p.reason} · {p.state or '—'}"
+            f"#{p.id} · {p.public_id or 'بدون سفارش'} · {p.amount} {p.currency} · {REASONS.get(p.reason, 'نیاز به بررسی')} · {REFUNDS.get(p.state, '—')}"
         )
     actions = []
+    if report and r["issues"]:
+        actions.append(("جزئیات مغایرت‌ها", "issues:0"))
     if page:
         actions.append(("قبلی", f"finance:{page - 1}"))
     if len(rows) > 10:
         actions.append(("بعدی", f"finance:{page + 1}"))
     return "\n".join(lines), actions + [HOME]
+
+
+def discrepancies(engine, user, page):
+    with engine.connect() as c:
+        payments.finance(c, user)
+        data = query(
+            c, "SELECT result FROM daily_reports ORDER BY day DESC LIMIT 1"
+        ).scalar()
+        if not data:
+            raise Invalid("گزارشی موجود نیست.")
+        report = json.loads(data)
+        issues = report["issues"]
+        lines = [f"مغایرت‌های {report['day']} · UTC"]
+        for charge, kind, reason in issues[page * 10 : page * 10 + 10]:
+            pid = query(
+                c, "SELECT id FROM payments WHERE charge=:id", id=charge
+            ).scalar()
+            label = f"پرداخت #{pid}" if pid else f"شناسه تلگرام …{charge[-10:]}"
+            status = {
+                "local_only": "فقط دفتر داخلی",
+                "telegram_only": "فقط تلگرام",
+                "mismatch": "مغایرت مشخصات",
+            }[reason]
+            direction = "دریافت" if kind == "receipt" else "استرداد"
+            lines.append(f"{label} · {direction} · {status}")
+    actions = []
+    if page:
+        actions.append(("قبلی", f"issues:{page - 1}"))
+    if (page + 1) * 10 < len(issues):
+        actions.append(("بعدی", f"issues:{page + 1}"))
+    return "\n".join(lines), actions + [("امور مالی", "finance")]
 
 
 def action(settings, engine, user, callback, message):
@@ -71,6 +132,8 @@ def action(settings, engine, user, callback, message):
             "شرایط هر محصول و مبلغ نهایی پیش از رزرو نمایش داده می‌شود. برای پیگیری پرداخت یا استرداد از /paysupport استفاده کنید.",
             [HOME],
         )
+    if route == "issues":
+        return discrepancies(engine, user, number(arg, 0, 10**7))
     if name == "/finance" or route == "finance":
         return dashboard(engine, user, number(arg or 0, 0, 10**7))
     if name == "/refund":

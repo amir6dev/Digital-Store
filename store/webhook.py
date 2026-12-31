@@ -4,6 +4,7 @@ import asyncio
 import hmac
 import json
 import logging
+import time
 from datetime import date, datetime, timedelta, timezone
 
 from aiogram import Bot
@@ -76,6 +77,7 @@ async def dispatch(update, engine, bot, dp):
     kind, data = event
     if kind == "checkout":
         # Fast path, separate from background Telegram calls and reporting.
+        started = time.monotonic()
         async with asyncio.timeout(8):
             await asyncio.to_thread(
                 pay.record, engine, bot.id, update.update_id, kind, data
@@ -91,6 +93,9 @@ async def dispatch(update, engine, bot, dp):
                 if ok
                 else "این فاکتور معتبر نیست. سفارش‌های من را بررسی کنید.",
             )
+        elapsed = time.monotonic() - started
+        if elapsed >= 2:
+            logging.warning("Slow checkout response %.3fs", elapsed)
         return
     await asyncio.to_thread(pay.record, engine, bot.id, update.update_id, kind, data)
     await asyncio.to_thread(pay.process, engine, bot.id, update.update_id)
