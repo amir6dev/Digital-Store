@@ -288,8 +288,8 @@ def quarantine(engine, actor, item, hold, reason):
         ).first()
         if not row:
             raise Invalid("واحد انبار پیدا نشد.")
-        if row.state == "reserved":
-            raise Invalid("واحد رزروشده را نمی‌توان تغییر داد.")
+        if row.state in ("reserved","allocated"):
+            raise Invalid("واحد رزروشده یا فروخته‌شده را نمی‌توان تغییر داد.")
         if not hold and row.expires_on and parse_date(row.expires_on) <= today():
             raise Invalid("کد منقضی شده است.")
         if row.state == state:

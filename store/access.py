@@ -64,7 +64,14 @@ def member(c, target):
 
 
 def change(engine, actor, action, target):
-    if action not in ("bootstrap", "grant_admin", "revoke_admin", "remove_owner"):
+    if action not in (
+        "bootstrap",
+        "grant_admin",
+        "revoke_admin",
+        "remove_owner",
+        "grant_finance",
+        "revoke_finance",
+    ):
         raise ValueError("Invalid command")
     validate_identity(actor)
     validate_identity(target)
@@ -94,12 +101,12 @@ def change(engine, actor, action, target):
             if action == "remove_owner":
                 # Phase one supports exactly one owner; no transfer via role commands.
                 raise Denied("last_owner")
-            if action == "revoke_admin":
+            if action in ("revoke_admin", "revoke_finance"):
                 result = c.execute(
-                    text("""DELETE FROM membership_roles WHERE role='admin'
+                    text("""DELETE FROM membership_roles WHERE role=:role
                     AND membership_id IN (SELECT m.id FROM memberships m JOIN users u
                     ON u.id=m.user_id WHERE m.store_id=1 AND u.telegram_id=:id)"""),
-                    {"id": target},
+                    {"id": target, "role": action.removeprefix("revoke_")},
                 )
             else:
                 result = c.execute(
@@ -107,7 +114,9 @@ def change(engine, actor, action, target):
                     VALUES(:mid,:role) ON CONFLICT DO NOTHING"""),
                     {
                         "mid": member(c, target),
-                        "role": "owner" if action == "bootstrap" else "admin",
+                        "role": "owner"
+                        if action == "bootstrap"
+                        else action.removeprefix("grant_"),
                     },
                 )
             audit(
