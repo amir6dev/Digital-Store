@@ -56,7 +56,10 @@ def database(settings):
         settings.url.get_secret_value(),
         hide_parameters=True,
         pool_pre_ping=True,
-        execution_options={"reservation_minutes": settings.reservation_minutes},
+        execution_options={
+            "reservation_minutes": settings.reservation_minutes,
+            "stars_mode": settings.stars_mode,
+        },
     )
     if engine.dialect.name == "sqlite":
 

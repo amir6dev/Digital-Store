@@ -12,6 +12,9 @@ STATUS = {
     "reserved": "رزرو شده",
     "cancelled": "لغو شده",
     "expired": "منقضی شده",
+    "paid": "پرداخت شده · در صف تحویل",
+    "review": "در بررسی مالی",
+    "refunded": "مبلغ برگشت داده شده",
     "payment_pending": "در انتظار نتیجه پرداخت",
 }
 
@@ -31,7 +34,7 @@ def validity(days):
     return f"{days} روز" if days else "بدون محدودیت زمانی"
 
 
-def order_card(o, existing=False):
+def order_card(o, existing=False, mode="off"):
     lines = []
     if existing and o.state in ("reserved", "payment_pending"):
         lines.append(
@@ -51,18 +54,33 @@ def order_card(o, existing=False):
         lines.extend(
             [
                 f"پایان رزرو · {local_time(o.expires_at)}",
-                "پرداخت و تحویل هنوز فعال نیست. با پایان مهلت، کد آزاد می‌شود.",
+                "پرداخت و تحویل هنوز فعال نیست. با پایان مهلت، کد آزاد می‌شود."
+                if mode == "off"
+                else "پرداخت در محیط آزمایشی تلگرام است. کد واقعی تحویل نمی‌شود."
+                if mode == "test"
+                else "برای پیگیری پرداخت از /paysupport استفاده کنید.",
             ]
         )
+        if mode != "off":
+            rows.append(
+                (
+                    "پرداخت آزمایشی ⭐" if mode == "test" else "پرداخت با استارز ⭐",
+                    f"pay:{o.id}",
+                )
+            )
         rows.extend(
             [("تازه‌سازی وضعیت", f"order:{o.id}"), ("لغو رزرو", f"cancelorder:{o.id}")]
         )
     elif o.state in ("expired", "cancelled"):
         rows.append(("بررسی دوباره پلن", f"show:{o.variant_id}"))
+    elif o.state in ("payment_pending", "paid", "review"):
+        lines.append("دوباره پرداخت نکنید. برای پیگیری از /paysupport استفاده کنید.")
+        rows.append(("تازه‌سازی وضعیت", f"order:{o.id}"))
     return "\n".join(lines), rows + [HISTORY, HOME]
 
 
 def order_screen(engine, user, data):
+    mode = engine.get_execution_options().get("stars_mode", "off")
     route, _, arg = data.partition(":")
     if route == "orders":
         page = number(arg or 0, 0, 10**7)
@@ -80,9 +98,9 @@ def order_screen(engine, user, data):
             rows.append(("صفحه بعد", f"orders:{page + 1}"))
         return ("سفارش‌های من" if history else "سفارشی در این صفحه نیست."), rows + [HOME]
     if route == "order":
-        return order_card(orders.detail(engine, user, number(arg)))
+        return order_card(orders.detail(engine, user, number(arg)), mode=mode)
     if route == "cancelorder":
-        return order_card(orders.cancel(engine, user, number(arg)))
+        return order_card(orders.cancel(engine, user, number(arg)), mode=mode)
     if route == "review":
         result = orders.prepare(engine, user, number(arg))
     elif route == "confirm":
@@ -90,9 +108,14 @@ def order_screen(engine, user, data):
     else:
         raise Invalid("دکمه معتبر نیست.")
     if result.order:
-        return order_card(result.order, result.status == "existing")
+        return order_card(result.order, result.status == "existing", mode)
     if result.status == "quote":
         p = result.plan
+        notice = {
+            "off": "در این مرحله پرداخت و تحویل فعال نیست.",
+            "test": "پرداخت آزمایشی است و مجوز واقعی تحویل نمی‌شود.",
+            "live": "پرداخت با استارز است. شرایط را بررسی کنید. پشتیبانی پرداخت /paysupport",
+        }[mode]
         minutes = engine.get_execution_options().get("reservation_minutes", 10)
         return (
             f"تأیید شرایط رزرو · نسخه {orders.TERMS_VERSION}\n"
@@ -100,7 +123,7 @@ def order_screen(engine, user, data):
             f"یک کد لایسنس یکتا · {validity(p.duration_days)}\n"
             f"قیمت نهایی · {p.stars} ⭐\n\n"
             f"بعد از تأیید، کد برای {minutes} دقیقه رزرو می‌شود. تا پایان مهلت می‌توانید رزرو را لغو کنید. "
-            "در این مرحله پرداخت و تحویل فعال نیست.\n"
+            f"{notice}\n"
             f"این پیشنهاد تا {int(orders.QUOTE_TTL.total_seconds() // 60)} دقیقه قابل تأیید است.",
             [
                 ("شرایط را می‌پذیرم و رزرو می‌کنم", f"confirm:{result.token}"),

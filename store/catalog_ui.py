@@ -47,13 +47,18 @@ def page(title, rows, route, index=0, back=HOME):
     return title, shown
 
 
-def card(p):
+def card(p, mode="off"):
+    notice = {
+        "off": "پرداخت و تحویل هنوز فعال نیست.",
+        "test": "محیط آزمایشی تلگرام · بدون تحویل واقعی",
+        "live": "پرداخت با استارز",
+    }[mode]
     duration = validity(p.duration_days)
     stock = f"{p.qty} عدد" if p.qty else "ناموجود"
     return (
         f"{p.category} / {p.product}\n{p.title}\n{p.description}\n\n"
         f"اعتبار مجوز · {duration}\nقیمت · {p.stars} ⭐\nموجودی · {stock}\n"
-        "نوع محصول · کد لایسنس یکتا\nپرداخت و تحویل هنوز فعال نیست."
+        f"نوع محصول · کد لایسنس یکتا\n{notice}"
     )
 
 
@@ -68,7 +73,11 @@ def browse(c, user, route, key, index):
             if p.qty
             else [("تازه‌سازی موجودی", f"show:{p.id}")]
         )
-        return card(p), buttons + [HISTORY, ("پلن‌ها", f"product:{p.product_id}"), HOME]
+        return card(p, c.get_execution_options().get("stars_mode", "off")), buttons + [
+            HISTORY,
+            ("پلن‌ها", f"product:{p.product_id}"),
+            HOME,
+        ]
     if route == "product":
         plans = cat.plans(c, product=key)
         if not plans:
@@ -124,7 +133,7 @@ def admin_plan(c, user, key):
     p = rows[0]
     state = "قابل مشاهده" if p.visible else "مخفی"
     title = (
-        card(p)
+        card(p, c.get_execution_options().get("stars_mode", "off"))
         + f"\n\n#{key} · {p.sku} · {state}\nنسخه قیمت {p.version} · آستانه {p.low_stock}\n/price {key} | {p.stars} | {p.version}"
     )
     return title, [
@@ -270,7 +279,9 @@ def manage(c, user, route, key, index):
         for i in units:
             expired = i.expires_on and inv.parse_date(i.expires_on) <= cat.today()
             state = (
-                "رزرو شده"
+                "تخصیص قطعی"
+                if i.state == "allocated"
+                else "رزرو شده"
                 if i.state == "reserved"
                 else "منقضی"
                 if expired
@@ -303,8 +314,8 @@ def manage(c, user, route, key, index):
             if held
             else [("قرنطینه · بررسی کیفیت", f"hold:{key}")]
         )
-        if i.state == "reserved":
-            title += "\nدر رزرو مشتری"
+        if i.state in ("reserved", "allocated"):
+            title += "\nدر رزرو مشتری" if i.state == "reserved" else "\nتخصیص قطعی"
             rows = []
         return title, rows + [("واحدهای انبار", f"units:{i.variant_id}"), ADMIN]
     raise Invalid("این گزینه دیگر فعال نیست.")

@@ -15,6 +15,12 @@ def build_view(settings, engine):
         from store.catalog_ui import screen
 
         def catalog(user, callback=None, request=None, message=None):
+            if settings.stars_mode != "off":
+                from store.billing_ui import billing_screen
+
+                result = billing_screen(settings, engine, user, callback, message)
+                if result is not None:
+                    return result
             return screen(engine, user, callback, message)
 
         return catalog
@@ -78,14 +84,28 @@ async def poll(settings, engine):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument(
-        "action", choices=("migrate", "bootstrap", "check", "run", "expire")
+        "action",
+        choices=(
+            "migrate",
+            "bootstrap",
+            "check",
+            "run",
+            "expire",
+            "webhook",
+            "register-webhook",
+            "reconcile",
+        ),
     )
-    action = parser.parse_args().action
+    parser.add_argument("--day")
+    args = parser.parse_args()
+    action = args.action
+    if args.day and action != "reconcile":
+        parser.error("--day requires reconcile")
     try:
         settings = Settings.load(action)
         if action == "expire" and settings.demo:
             raise ValueError("Core only")
-        if action == "run":
+        if action in ("run", "webhook", "register-webhook", "reconcile"):
             from aiogram.utils.token import validate_token
 
             validate_token(settings.token.get_secret_value())
@@ -117,6 +137,10 @@ def main():
                 from store.modules.orders import expire_due
 
                 logging.info("Released %s reservations", expire_due(engine))
+            elif action in ("webhook", "register-webhook", "reconcile"):
+                from store.webhook import serve
+
+                asyncio.run(serve(settings, engine, action, args.day))
             elif action == "run":
                 asyncio.run(poll(settings, engine))
             logging.info("%s succeeded", action)
