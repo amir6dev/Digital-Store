@@ -122,11 +122,6 @@ def action(settings, engine, user, callback, message):
     cmd = (message or "").strip().split(maxsplit=1)
     name = cmd[0].split("@")[0] if cmd else ""
     route, _, arg = (callback or "").partition(":")
-    if name == "/paysupport":
-        return (
-            f"برای پیگیری پرداخت، شماره سفارش را برای {settings.support} بفرستید. کد مجوز یا رمز نفرستید.",
-            [HISTORY, HOME],
-        )
     if name == "/terms":
         return (
             "شرایط هر محصول و مبلغ نهایی پیش از رزرو نمایش داده می‌شود. برای پیگیری پرداخت یا استرداد از /paysupport استفاده کنید.",
@@ -167,9 +162,15 @@ def action(settings, engine, user, callback, message):
     return None
 
 
-def billing_screen(settings, engine, user, callback, message):
+def billing_screen(
+    settings, engine, user, callback, message, request=None, document=None
+):
+    from store import support_ui
+
     try:
-        result = action(settings, engine, user, callback, message)
+        result = support_ui.action(
+            settings, engine, user, callback, message, request, document
+        ) or action(settings, engine, user, callback, message)
         if result is None:
             return None
         title, buttons = result

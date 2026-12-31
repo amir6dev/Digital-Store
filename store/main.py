@@ -14,11 +14,13 @@ def build_view(settings, engine):
     if not settings.demo:
         from store.catalog_ui import screen
 
-        def catalog(user, callback=None, request=None, message=None):
+        def catalog(user, callback=None, request=None, message=None, document=None):
             if settings.stars_mode != "off":
                 from store.billing_ui import billing_screen
 
-                result = billing_screen(settings, engine, user, callback, message)
+                result = billing_screen(
+                    settings, engine, user, callback, message, request, document
+                )
                 if result is not None:
                     return result
             return screen(engine, user, callback, message)
@@ -29,7 +31,7 @@ def build_view(settings, engine):
 
     store = Store(engine, settings)
 
-    def demo(user, callback=None, request=None, message=None):
+    def demo(user, callback=None, request=None, message=None, document=None):
         title, rows = view(store, user, callback or "home", request)
         return title, markup(rows)
 
@@ -45,13 +47,26 @@ def dispatcher(settings, engine):
 
     @dp.message(F.chat.type == "private", F.from_user)
     async def start(m: Message):
+        if m.chat.id != m.from_user.id:
+            return
         title, keyboard = await asyncio.to_thread(
-            render, m.from_user.id, message=m.text
+            render,
+            m.from_user.id,
+            request=f"m:{m.from_user.id}:{m.message_id}",
+            message=m.text
+            or (
+                m.caption
+                if m.document and (m.caption or "").startswith("/file ")
+                else None
+            ),
+            document=m.document.file_id if m.document else None,
         )
         await m.answer(title, reply_markup=keyboard)
 
     @dp.callback_query(F.message.chat.type == "private", F.data)
     async def click(c: CallbackQuery):
+        if c.from_user.id != c.message.chat.id:
+            return
         await c.answer()
         title, keyboard = await asyncio.to_thread(render, c.from_user.id, c.data, c.id)
         await c.message.answer(title, reply_markup=keyboard)

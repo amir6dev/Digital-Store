@@ -240,6 +240,7 @@ def test_file_version_snapshot(core):
     assert d.resend(e, USER, o.id, "get")
     assert send(e, b, {})
     assert b.send_document.await_args_list[0] == b.send_document.await_args_list[1]
+    assert not b.send_document.await_args.kwargs["protect_content"]
     assert b.send_document.await_args.kwargs["document"] == "file_2"
     assert b.send_document.await_args.kwargs["chat_id"] == USER
     b.send_message.assert_not_called()
@@ -277,3 +278,26 @@ def test_manual_claim_activation_alert(core):
     assert "proof1" not in str(b.send_message.await_args)
     assert d.progress(e, USER, o.id).activated_at
     assert not d.queue(e, 10, tasks=True)
+
+
+def test_worker_key_versions_checked_before_claim(sale):
+    e, o, _ = sale
+    for raw in ["1=" + "bb" * 32, "2=" + "aa" * 32]:
+        with pytest.raises(ValueError):
+            w.keyring(raw, e)
+    assert d.progress(e, USER, o.id).status == "ready"
+    keys = w.keyring("1=" + (b"X" * 32).hex() + ",2=" + "ad" * 32, e)
+    assert send(e, bot(), keys)
+
+
+def test_tampered_ciphertext_never_sent(sale):
+    e, o, _ = sale
+    with e.begin() as c:
+        query(
+            c,
+            "UPDATE inventory_items SET ciphertext=(SELECT ciphertext FROM inventory_items WHERE state='available') WHERE state='allocated'",
+        )
+    b = bot()
+    assert send(e, b)
+    assert d.progress(e, USER, o.id).status == "failed"
+    b.send_message.assert_not_called()

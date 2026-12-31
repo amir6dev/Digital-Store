@@ -44,7 +44,11 @@ def configure(engine, actor, variant, kind, file_id=None):
             raise Invalid("پس از ثبت موجودی، برای تغییر روش تحویل پلن جدید بسازید.")
         version = None
         if file_id:
-            version = (v.file_version or 0) + 1
+            version = query(
+                c,
+                "SELECT coalesce(max(version),0)+1 FROM documents WHERE variant_id=:v",
+                v=variant,
+            ).scalar_one()
             query(
                 c,
                 """INSERT INTO documents(variant_id,version,file_id)
@@ -213,14 +217,16 @@ def queue(engine, actor, page=0, *, tasks=False):
             c,
             f"""SELECT o.id,o.public_id,t.delivery,j.status,j.attempts,mt.operator_id,
             mt.due_at,mt.activated_at,mt.due_at<:now AS overdue,
+            paid.created_at AS paid_at,
             CASE WHEN mt.operator_id=:actor THEN t.sku END AS assigned_sku
             FROM orders o JOIN order_items t ON t.order_id=o.id
+            JOIN order_events paid ON paid.order_id=o.id AND paid.event='paid'
             JOIN outbox j ON j.kind='deliver' AND j.reference=o.id
             LEFT JOIN manual_tasks mt ON mt.order_id=o.id
             WHERE o.state='paid' AND {condition}
             AND NOT EXISTS(SELECT 1 FROM payments p JOIN refunds r ON r.payment_id=p.id
                 WHERE p.order_id=o.id AND p.disposition='applied' AND r.state<>'draft')
-            ORDER BY o.id LIMIT 11 OFFSET :n""",
+            ORDER BY paid.created_at,o.id LIMIT 11 OFFSET :n""",
             actor=actor,
             now=clock(c),
             n=10 * number(page, 0, 10**7),

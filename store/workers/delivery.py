@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import hmac
 import logging
 import re
 import secrets
@@ -22,15 +23,30 @@ from store.modules.orders import _lock, _transaction
 MAX_TRIES = 5
 
 
-def keyring(raw):
+def keyring(raw, engine=None):
     keys = {}
+    tags = {}
     for pair in raw.split(","):
         if not re.fullmatch(r"[1-9][0-9]{0,9}=[a-fA-F0-9]{64}", pair):
             raise ValueError("Invalid delivery key")
         version, key = pair.split("=")
         if int(version) in keys or int(version) >= 2**31:
             raise ValueError("Duplicate or invalid key version")
-        keys[int(version)] = AESGCM(bytes.fromhex(key))
+        secret = bytes.fromhex(key)
+        keys[int(version)] = AESGCM(secret)
+        tags[int(version)] = hmac.digest(secret, b"store/key-tag/v1", "sha256").hex()
+    if engine is not None:
+        with engine.connect() as c:
+            versions = query(
+                c,
+                """SELECT DISTINCT k.key_version,k.key_tag FROM key_registry k
+                JOIN inventory_items i ON i.key_version=k.key_version
+                JOIN purchase_batches b ON b.id=i.batch_id
+                JOIN variants v ON v.id=b.variant_id WHERE v.delivery_kind='license'""",
+            )
+            for row in versions:
+                if not hmac.compare_digest(tags.get(row.key_version, ""), row.key_tag):
+                    raise ValueError("Missing or incorrect delivery key version")
     return keys
 
 
@@ -110,7 +126,7 @@ def payload(engine, bot, job, lease, keys):
         ).first()
     if not row:
         return None
-    args = dict(chat_id=row.telegram_id, protect_content=True)
+    args = dict(chat_id=row.telegram_id, protect_content=row.delivery != "file")
     label = f"سفارش {row.public_id}"
     if row.delivery == "file":
         if not row.file_id:

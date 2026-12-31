@@ -139,7 +139,9 @@ async def serve(settings, engine, action, report_day=None):
     if action == "deliver":
         from store.workers import delivery
 
-        keys = delivery.keyring(settings.delivery_keys.get_secret_value())
+        keys = await asyncio.to_thread(
+            delivery.keyring, settings.delivery_keys.get_secret_value(), engine
+        )
     test = settings.stars_mode == "test"
     session = AiohttpSession(api=TEST if test else PRODUCTION, timeout=20)
     async with Bot(settings.token.get_secret_value(), session=session) as bot:

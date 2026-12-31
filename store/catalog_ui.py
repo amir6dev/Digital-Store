@@ -1,4 +1,4 @@
-"""Private chat catalog. Stock payloads never enter Telegram."""
+"""Private chat catalog. Stock payloads are excluded from catalog screens."""
 
 from decimal import Decimal
 
@@ -9,7 +9,7 @@ from store.modules import catalog as cat
 from store.modules import inventory as inv
 from store.modules.catalog import Invalid, number, query, require
 from store.modules.orders import as_datetime, latest
-from store.order_ui import HISTORY, order_screen, validity
+from store.order_ui import HISTORY, METHOD, order_screen, validity
 
 HOME = ("خانه", "home")
 ADMIN = ("مدیریت", "admin")
@@ -50,7 +50,7 @@ def page(title, rows, route, index=0, back=HOME):
 def card(p, mode="off"):
     notice = {
         "off": "پرداخت و تحویل هنوز فعال نیست.",
-        "test": "محیط آزمایشی تلگرام · بدون تحویل واقعی",
+        "test": "محیط آزمایشی تلگرام · تحویل آزمایشی",
         "live": "پرداخت با استارز",
     }[mode]
     duration = validity(p.duration_days)
@@ -58,7 +58,7 @@ def card(p, mode="off"):
     return (
         f"{p.category} / {p.product}\n{p.title}\n{p.description}\n\n"
         f"اعتبار مجوز · {duration}\nقیمت · {p.stars} ⭐\nموجودی · {stock}\n"
-        f"نوع محصول · کد لایسنس یکتا\n{notice}"
+        f"نوع محصول · {METHOD[p.delivery_kind]}\n{notice}"
     )
 
 
@@ -121,6 +121,15 @@ def browse(c, user, route, key, index):
         rows.insert(0, (f"سفارش فعال · {recent.title}", f"order:{recent.id}"))
     if categories or recent:
         rows.insert(min(2, len(rows)), HISTORY)
+    if c.get_execution_options().get("stars_mode", "off") != "off":
+        rights = roles(c, user)
+        rows.extend([("پشتیبانی پرداخت", "paysupport"), ("تیکت‌های من", "tickets")])
+        if rights & {"owner", "support", "finance"}:
+            rows.append(("صف تیکت‌ها", "desk"))
+        if rights & {"owner", "support"}:
+            rows.append(("گزارش تحویل", "deliveries"))
+        if rights & {"owner", "operator"}:
+            rows.append(("کارهای دستی", "tasks"))
     if not rows:
         return title, []
     return page(title, rows, "home:0", index, ("تازه‌سازی", "home"))

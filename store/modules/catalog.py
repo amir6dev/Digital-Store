@@ -1,4 +1,4 @@
-"""Catalog commands and projections. One store in the core schema, only license keys."""
+"""Catalog commands and projections. One store in the core schema."""
 
 import re
 from contextlib import contextmanager
