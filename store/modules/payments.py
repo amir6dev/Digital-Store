@@ -333,6 +333,11 @@ def complete_refund(c, p, when):
         return "duplicate"
     post(c, p, when, refund=True)
     block_delivery(c, p.id)
+    query(
+        c,
+        "UPDATE outbox SET status='done' WHERE kind='refund' AND reference=:pid AND status='unknown'",
+        pid=p.id,
+    )
     if p.order_id:
         o = _order(c, p.order_id)
         if (p.disposition == "applied" and o.state == "paid") or (
@@ -344,6 +349,21 @@ def complete_refund(c, p, when):
                 o=o.id,
             ).first()
         ):
+            if o.state == "review" and o.stock == "reserved" and not o.released_at:
+                # The review payment never bought a license. Keep the unit out of
+                # circulation until a stock manager explicitly clears quarantine.
+                query(
+                    c,
+                    "UPDATE allocations SET released_at=:now WHERE order_id=:oid",
+                    now=clock(c),
+                    oid=o.id,
+                )
+                query(
+                    c,
+                    "UPDATE inventory_items SET state='quarantined' WHERE id=:item",
+                    item=o.item_id,
+                )
+                inventory.movement(c, o.item_id, 0, "quarantine", f"review:{o.id}")
             transition(c, o, "refunded", None, clock(c))
     enqueue(c, "notify", p.id)
     audit(c, 0, "refund", p.id, "confirmed", "telegram")
@@ -359,7 +379,8 @@ def refunded(c, bot, data):
     ).first()
     if not p:
         return "unmatched_refund"
-    if (p.amount, p.currency, p.payload) != (
+    if (p.payer, p.amount, p.currency, p.payload) != (
+        data["payer"],
         data["amount"],
         data["currency"],
         data["payload"],
@@ -374,12 +395,13 @@ def record(engine, bot, update_id, kind, data):
     with _transaction(engine) as c:
         query(
             c,
-            """INSERT INTO inbox(bot_id,update_id,kind,body,created_at)
-            VALUES(:bot,:uid,:k,:b,:now) ON CONFLICT DO NOTHING""",
+            """INSERT INTO inbox(bot_id,update_id,kind,body,charge,created_at)
+            VALUES(:bot,:uid,:k,:b,:charge,:now) ON CONFLICT DO NOTHING""",
             bot=bot,
             uid=update_id,
             k=kind,
             b=body,
+            charge=data.get("charge"),
             now=clock(c),
         )
         row = query(
@@ -403,6 +425,13 @@ def process(engine, bot, update_id):
         ).one()
         if r.result:
             return r.result
+        if r.charge and c.dialect.name == "postgresql":
+            # Serialize a charge with its reversal even when the refund arrives first.
+            query(
+                c,
+                "SELECT pg_advisory_xact_lock(761404,hashtext(:charge))",
+                charge=r.charge,
+            )
         handler = {"paid": receipt, "refund": refunded, "checkout": checkout}[r.kind]
         if (
             r.kind == "checkout"
@@ -411,6 +440,23 @@ def process(engine, bot, update_id):
             result = "reject"
         else:
             result = handler(c, bot, json.loads(r.body))
+            if r.kind == "paid":
+                early = query(
+                    c,
+                    """SELECT update_id,body FROM inbox WHERE bot_id=:bot AND charge=:charge
+                          AND result='unmatched_refund' ORDER BY update_id""",
+                    bot=bot,
+                    charge=r.charge,
+                ).all()
+                for old in early:
+                    resolved = refunded(c, bot, json.loads(old.body))
+                    query(
+                        c,
+                        "UPDATE inbox SET result=:r WHERE bot_id=:bot AND update_id=:uid",
+                        r=resolved,
+                        bot=bot,
+                        uid=old.update_id,
+                    )
         query(
             c,
             "UPDATE inbox SET result=:r,completed_at=:now WHERE bot_id=:bot AND update_id=:uid",

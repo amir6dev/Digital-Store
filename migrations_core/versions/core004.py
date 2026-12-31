@@ -97,10 +97,13 @@ def upgrade():
         posted_at {ts} NOT NULL, PRIMARY KEY(payment_id,kind))""")
     op.execute(f"""CREATE TABLE inbox(
         bot_id bigint NOT NULL REFERENCES bot_binding(bot_id), update_id bigint NOT NULL,
-        kind text NOT NULL, body text NOT NULL, created_at {ts} NOT NULL,
+        kind text NOT NULL, body text NOT NULL, charge text, created_at {ts} NOT NULL,
         result text, completed_at {ts}, PRIMARY KEY(bot_id,update_id))""")
     op.execute(
         "CREATE INDEX pending_inbox ON inbox(created_at) WHERE completed_at IS NULL"
+    )
+    op.execute(
+        "CREATE INDEX early_refunds ON inbox(bot_id,charge) WHERE result='unmatched_refund'"
     )
     op.execute(f"""CREATE TABLE outbox(
         id {pk} PRIMARY KEY, kind text NOT NULL CHECK(kind IN ('invoice','deliver','refund','notify')),

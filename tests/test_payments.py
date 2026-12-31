@@ -287,3 +287,91 @@ def test_worker_death_after_claim_is_not_a_retry(shop):
     assert claim(shop, BOT) == ()
     assert claim(shop, BOT) is None
     assert scalar(shop, "SELECT state FROM refunds") == "unknown"
+
+
+def test_refund_received_first(shop):
+    o, data = approve(shop)
+    assert apply(shop, 2, "refund", data) == "unmatched_refund"
+    assert apply(shop, 3, "paid", data) == "paid"
+    assert orders.detail(shop, USER, o.id).state == "refunded"
+    assert (
+        scalar(
+            shop, "SELECT count(*) FROM outbox WHERE kind='deliver' AND status='ready'"
+        )
+        == 0
+    )
+    assert scalar(shop, "SELECT count(*) FROM ledger_entries") == 2
+    assert apply(shop, 4, "refund", data) == "duplicate"
+
+
+def test_external_refund_wrong_payer_and_review_quarantine(shop):
+    o, data = approve(shop)
+    bad = dict(data, amount=80)
+    assert apply(shop, 2, "paid", bad) == "review"
+    assert apply(shop, 3, "refund", dict(bad, payer=97)) == "conflict"
+    assert orders.detail(shop, USER, o.id).state == "review"
+    assert apply(shop, 4, "refund", bad) == "refunded"
+    assert scalar(shop, "SELECT state FROM inventory_items WHERE id=1") == "quarantined"
+    assert (
+        scalar(shop, "SELECT count(*) FROM allocations WHERE released_at IS NULL") == 0
+    )
+
+
+def test_core003_upgrade_with_active_reservation(url):
+    from alembic import command
+    from alembic.config import Config
+
+    from store.config import Settings
+    from store.infra.db import database, migrate
+
+    cfg = Settings(env="test", url=url)
+    engine = database(cfg)
+    try:
+        alembic = Config()
+        alembic.set_main_option("script_location", "migrations_core")
+        with engine.begin() as c:
+            alembic.attributes.update(connection=c, environment="test")
+            command.upgrade(alembic, "core003")
+        seed(engine, ["preupgrade"])
+        order = reserve(engine, USER)
+        migrate(engine, cfg)
+        migrate(engine, cfg)
+        assert orders.detail(engine, USER, order.id) == order
+        assert scalar(engine, "SELECT count(*) FROM inventory_movements") == 2
+        pay.bind(engine, BOT, True)
+        assert pay.invoice(engine, BOT, USER, order.id)
+        assert orders.cancel(engine, USER, order.id).state == "cancelled"
+        assert reserve(engine, USER).id != order.id
+    finally:
+        engine.dispose()
+
+
+def test_daily_discrepancies_and_pagination(shop):
+    import asyncio
+    from datetime import datetime, timezone
+
+    from aiogram.types import StarAmount, StarTransactions
+
+    from store.modules.reconciliation import reconcile
+
+    _, data = approve(shop)
+    apply(shop, 2, "paid", data)
+    bot = fake_bot()
+    partner = dict(
+        type="user",
+        transaction_type="invoice_payment",
+        user={"id": USER, "is_bot": False, "first_name": "Demo"},
+    )
+    item = dict(id=data["charge"], date=data["date"], amount=91)
+    page = [dict(item, source=partner, id=f"other{i}") for i in range(100)]
+    bot.get_star_transactions.side_effect = [
+        StarTransactions(transactions=page),
+        StarTransactions(transactions=[dict(item, source=partner)]),
+    ]
+    bot.get_my_star_balance.return_value = StarAmount(amount=90, nanostar_amount=25)
+    day = datetime.fromtimestamp(data["date"], timezone.utc).date()
+    report = asyncio.run(reconcile(shop, bot, day))
+    assert len(report["issues"]) == 101
+    assert [data["charge"], "receipt", "mismatch"] in report["issues"]
+    assert report["balance_difference_nano"] == 25
+    assert bot.get_star_transactions.await_args.kwargs["offset"] == 100
