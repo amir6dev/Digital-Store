@@ -282,11 +282,14 @@ def quarantine(engine, actor, item, hold, reason):
         raise Invalid("دلیل نامعتبر است.")
     state, action = ("quarantined", "quarantine") if hold else ("available", "release")
     with write(engine, actor, action, item) as c:
+        lock = " FOR UPDATE" if c.dialect.name == "postgresql" else ""
         row = query(
-            c, "SELECT state,expires_on FROM inventory_items WHERE id=:i", i=item
+            c, "SELECT state,expires_on FROM inventory_items WHERE id=:i" + lock, i=item
         ).first()
         if not row:
             raise Invalid("واحد انبار پیدا نشد.")
+        if row.state == "reserved":
+            raise Invalid("واحد رزروشده را نمی‌توان تغییر داد.")
         if not hold and row.expires_on and parse_date(row.expires_on) <= today():
             raise Invalid("کد منقضی شده است.")
         if row.state == state:
@@ -295,3 +298,47 @@ def quarantine(engine, actor, item, hold, reason):
         movement(c, item, actor, action, reason)
         audit(c, actor, action, item, "ok", reason)
         return True
+
+
+def take_for_order(c, variant, deadline):
+    """Lock one confirmed, usable unit. No inventory payload leaves this module."""
+    lock = " FOR UPDATE OF i SKIP LOCKED" if c.dialect.name == "postgresql" else ""
+    for _ in range(2 if lock else 1):
+        item = query(
+            c,
+            """SELECT i.id FROM inventory_items i
+          JOIN purchase_batches b ON i.batch_id=b.id
+          WHERE b.variant_id=:v AND b.status='confirmed' AND i.state='available'
+          AND (i.expires_on IS NULL OR i.expires_on>:day)
+          ORDER BY i.expires_on IS NULL, i.expires_on, i.id LIMIT 1"""
+            + lock,
+            v=variant,
+            day=deadline.date(),
+        ).scalar()
+        if item is not None:
+            query(
+                c, "UPDATE inventory_items SET state='reserved' WHERE id=:id", id=item
+            )
+            return item
+    return None
+
+
+def release_order(c, order, now, actor, action):
+    item = query(
+        c,
+        """UPDATE allocations SET released_at=:now
+        WHERE order_id=:oid AND released_at IS NULL RETURNING item_id""",
+        now=now,
+        oid=order,
+    ).scalar_one()
+    if (
+        query(
+            c,
+            """UPDATE inventory_items SET state='available'
+        WHERE id=:item AND state='reserved'""",
+            item=item,
+        ).rowcount
+        != 1
+    ):
+        raise RuntimeError("Inventory allocation mismatch")
+    movement(c, item, actor, action, f"order:{order}")

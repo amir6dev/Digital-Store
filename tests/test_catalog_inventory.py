@@ -125,11 +125,11 @@ def test_concurrent_confirmation(shop, vault):
 
 
 def test_expiry_quarantine_threshold(shop, vault):
-    tomorrow = cat.today() + timedelta(days=1)
+    later = cat.today() + timedelta(days=2)
     b = stage(
         shop,
         vault,
-        ["one", "two", "three," + str(tomorrow), "old,2020-01-01", "bad,a,b", ""],
+        ["one", "two", "three," + str(later), "old,2020-01-01", "bad,a,b", ""],
         fmt="csv",
     )
     inv.decide(shop, 10, b, True)

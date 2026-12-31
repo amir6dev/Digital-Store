@@ -1,8 +1,8 @@
-"""Catalog commands and projections. One store in core002, only license keys."""
+"""Catalog commands and projections. One store in the core schema, only license keys."""
 
 import re
 from contextlib import contextmanager
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
@@ -16,6 +16,16 @@ class Invalid(ValueError):
 
 def today():
     return datetime.now(timezone.utc).date()
+
+
+def clock(c):
+    if c.dialect.name == "postgresql":
+        return c.scalar(text("SELECT clock_timestamp()")).astimezone(timezone.utc)
+    return datetime.now(timezone.utc)
+
+
+def duration(c):
+    return timedelta(minutes=c.get_execution_options().get("reservation_minutes", 10))
 
 
 def label(value, limit=60):
@@ -126,6 +136,8 @@ def append_price(c, actor, plan, stars, version):
 def reprice(engine, actor, plan, stars, expected):
     plan = number(plan)
     with write(engine, actor, "price", plan) as c:
+        if c.dialect.name == "postgresql":
+            query(c, "SELECT id FROM variants WHERE id=:id FOR UPDATE", id=plan)
         row = query(
             c,
             "SELECT version,stars FROM variant_prices WHERE variant_id=:id ORDER BY version DESC LIMIT 1",
@@ -185,7 +197,7 @@ def plans(c, *, manager=None, product=None, key=None, low=False):
     if manager is not None:
         require(c, manager)
     clauses = [] if manager is not None else ["visible"]
-    params = {"today": today()}
+    params = {"today": (clock(c) + duration(c)).date()}
     for col, val in (("product_id", product), ("id", key)):
         if val is not None:
             params[col] = number(val)
