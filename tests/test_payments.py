@@ -4,7 +4,7 @@ import time
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import event
+from sqlalchemy import event, text
 from test_orders import race, reserve, scalar, seed
 
 from store.access import Denied, change
@@ -179,3 +179,111 @@ def test_finance_confirmation_and_reverse_journal(shop):
     )
     assert scalar(shop, "SELECT count(*) FROM outbox WHERE kind='notify'") == 1
     assert scalar(shop, "SELECT state FROM inventory_items WHERE id=1") == "allocated"
+
+
+def queued_refund(shop):
+    o, data = approve(shop)
+    apply(shop, 2, "paid", data)
+    pid = scalar(shop, "SELECT id FROM payments")
+    _, token = pay.draft_refund(shop, 10, pid, "buyer request")
+    pay.confirm_refund(shop, 10, token)
+    return o, data
+
+
+def fake_bot():
+    from unittest.mock import AsyncMock
+
+    bot = AsyncMock()
+    bot.id = BOT
+    return bot
+
+
+def test_invoice_worker(shop):
+    import asyncio
+
+    from store.workers.billing import send_one
+
+    o, _ = offer(shop)
+    bot = fake_bot()
+    assert asyncio.run(send_one(shop, bot))
+    assert not asyncio.run(send_one(shop, bot))
+    bot.send_invoice.assert_awaited_once()
+    assert bot.send_invoice.await_args.kwargs["chat_id"] == USER
+    assert orders.detail(shop, USER, o.id).state == "reserved"
+
+
+def test_api_confirmation_refunds_once(shop):
+    import asyncio
+
+    from store.workers.billing import send_one
+
+    o, data = queued_refund(shop)
+    bot = fake_bot()
+    bot.refund_star_payment.return_value = True
+    for _ in range(5):
+        asyncio.run(send_one(shop, bot))
+    bot.refund_star_payment.assert_awaited_once_with(
+        user_id=USER, telegram_payment_charge_id="charge1"
+    )
+    bot.send_message.assert_awaited_once()
+    assert apply(shop, 3, "refund", data) == "duplicate"
+    assert scalar(shop, "SELECT count(*) FROM ledger_entries") == 2
+    assert orders.detail(shop, USER, o.id).state == "refunded"
+
+
+def test_timeout_never_retries_refund_and_daily_report(shop):
+    import asyncio
+    from datetime import datetime, timezone
+
+    from aiogram.types import StarAmount, StarTransactions
+
+    from store.modules.reconciliation import reconcile
+    from store.workers.billing import send_one
+
+    o, data = queued_refund(shop)
+    bot = fake_bot()
+    bot.refund_star_payment.side_effect = TimeoutError
+    for _ in range(5):
+        asyncio.run(send_one(shop, bot))
+    bot.refund_star_payment.assert_awaited_once()
+    assert scalar(shop, "SELECT state FROM refunds") == "unknown"
+    assert scalar(shop, "SELECT count(*) FROM ledger_entries") == 1
+    assert scalar(shop, "SELECT status FROM outbox WHERE kind='deliver'") == "blocked"
+    partner = dict(
+        type="user",
+        transaction_type="invoice_payment",
+        user={"id": USER, "is_bot": False, "first_name": "Demo"},
+        invoice_payload=data["payload"],
+    )
+    item = dict(id=data["charge"], date=data["date"], amount=90)
+    bot.get_star_transactions.return_value = StarTransactions(
+        transactions=[dict(item, source=partner), dict(item, receiver=partner)]
+    )
+    bot.get_my_star_balance.return_value = StarAmount(amount=0)
+    day = datetime.fromtimestamp(data["date"], timezone.utc).date()
+    report = asyncio.run(reconcile(shop, bot, day))
+    assert report["received"] == report["refunded"] == 90
+    assert (
+        report["balance_difference_nano"] == report["net"] == 0 and not report["issues"]
+    )
+    assert scalar(shop, "SELECT state FROM refunds") == "confirmed"
+    assert scalar(shop, "SELECT count(*) FROM ledger_entries") == 2
+    assert orders.detail(shop, USER, o.id).state == "refunded"
+    assert asyncio.run(reconcile(shop, bot, day)) == report
+    assert scalar(shop, "SELECT count(*) FROM daily_reports") == 1
+
+
+def test_worker_death_after_claim_is_not_a_retry(shop):
+    from store.workers.billing import claim
+
+    queued_refund(shop)
+    assert claim(shop, BOT) == ()
+    job, _, _ = claim(shop, BOT)
+    assert job.kind == "refund"
+    with shop.begin() as c:
+        c.execute(
+            text("UPDATE outbox SET available_at='2001-01-01' WHERE kind='refund'")
+        )
+    assert claim(shop, BOT) == ()
+    assert claim(shop, BOT) is None
+    assert scalar(shop, "SELECT state FROM refunds") == "unknown"
