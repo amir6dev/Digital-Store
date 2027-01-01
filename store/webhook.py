@@ -19,7 +19,7 @@ from store.modules import payments as pay
 from store.modules import reconciliation
 from store.modules.catalog import Invalid, clock, query
 from store.modules.orders import _transaction
-from store.workers import billing, expiry
+from store.workers import billing, expiry, reminders
 
 HEADER = "X-Telegram-Bot-Api-Secret-Token"
 
@@ -183,6 +183,7 @@ async def serve(settings, engine, action, report_day=None):
                 for task in (
                     expiry.run(engine, stop),
                     billing.run(engine, bot, stop),
+                    reminders.run(engine, bot, stop),
                     reconciliation.daily(engine, bot, stop),
                 )
             ]

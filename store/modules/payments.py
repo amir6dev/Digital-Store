@@ -5,7 +5,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 
 from store.access import Denied, audit, roles, validate_identity
-from store.modules import delivery, inventory, orders
+from store.modules import delivery, inventory, orders, subscriptions
 from store.modules.catalog import Invalid, clock, label, number, query
 from store.modules.orders import _lock, _transaction, as_datetime
 
@@ -376,6 +376,7 @@ def complete_refund(c, p, when):
                 )
                 inventory.movement(c, o.item_id, 0, "quarantine", f"review:{o.id}")
             transition(c, o, "refunded", None, clock(c))
+            subscriptions.refunded(c, o.id)
     enqueue(c, "notify", p.id)
     audit(c, 0, "refund", p.id, "confirmed", "telegram")
     return "refunded"

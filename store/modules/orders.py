@@ -147,7 +147,29 @@ def expire_due(engine, limit=100):
         return len(due)
 
 
-def _quote(p, c):
+def _pending_activation(c, buyer, p):
+    if p.get("term_unit"):
+        return query(
+            c,
+            """SELECT o.id FROM orders o JOIN order_terms t ON t.order_id=o.id
+            JOIN order_items i ON i.order_id=o.id LEFT JOIN renewals r ON r.order_id=o.id
+            WHERE o.buyer_id=:buyer AND i.variant_id=:v AND o.state='paid' AND r.order_id IS NULL
+            ORDER BY o.id DESC LIMIT 1""",
+            buyer=buyer,
+            v=p.id,
+        ).scalar()
+
+
+def _quote(p, c, buyer):
+    end = None
+    if p.get("term_unit"):
+        end = query(
+            c,
+            "SELECT ends_at FROM subscriptions WHERE buyer_id=:buyer AND variant_id=:v",
+            buyer=buyer,
+            v=p.id,
+        ).scalar()
+
     return json.dumps(
         [
             p.id,
@@ -160,6 +182,9 @@ def _quote(p, c):
             p.stars,
             p.get("delivery_kind", "license"),
             p.get("file_version"),
+            p.get("term_unit"),
+            p.get("term_count"),
+            as_datetime(end).isoformat() if end else None,
             TERMS_VERSION,
             duration(c).total_seconds(),
         ],
@@ -176,6 +201,9 @@ def prepare(engine, user, variant):
         if not plans:
             return Result("unavailable")
         p = plans[0]
+        pending = _pending_activation(c, buyer, p)
+        if pending:
+            return Result("existing", _detail(c, buyer, pending))
         if not p.qty:
             return Result("sold_out", variant_id=p.id)
         token = secrets.token_hex(16)
@@ -186,7 +214,7 @@ def prepare(engine, user, variant):
             token=token,
             buyer=buyer,
             v=p.id,
-            quote=_quote(p, c),
+            quote=_quote(p, c, buyer),
             until=clock(c) + QUOTE_TTL,
         )
         return Result("quote", plan=p, token=token)
@@ -219,6 +247,14 @@ def _create(c, buyer, user, p, item, now, deadline):
         stars=p.stars,
         version=p.version,
     )
+    if p.get("term_unit"):
+        query(
+            c,
+            "INSERT INTO order_terms(order_id,term_unit,term_count) VALUES(:oid,:unit,:n)",
+            oid=oid,
+            unit=p.term_unit,
+            n=p.term_count,
+        )
     if p.get("delivery_kind") == "file":
         query(
             c,
@@ -284,7 +320,10 @@ def reserve(engine, user, token):
             return finish("stale")
         if not p:
             return finish("unavailable")
-        if req.quote != _quote(p, c):
+        pending = _pending_activation(c, buyer, p)
+        if pending:
+            return finish("existing", pending)
+        if req.quote != _quote(p, c, buyer):
             return finish("changed")
         deadline = now + duration(c)
         item = inventory.take_for_order(c, p.id, deadline)

@@ -16,6 +16,7 @@ from aiogram.exceptions import (
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from store.modules import subscriptions
 from store.modules.catalog import clock, query
 from store.modules.delivery import ENTITLED
 from store.modules.orders import _lock, _transaction
@@ -165,6 +166,8 @@ def finish(engine, job, lease, outcome, message_id=None, delay=0):
             lease=lease,
         ).rowcount
         if changed:
+            if outcome == "sent":
+                subscriptions.activate(c, job.reference, now)
             query(
                 c,
                 """UPDATE delivery_attempts SET outcome=:outcome,message_id=:msg,finished_at=:now

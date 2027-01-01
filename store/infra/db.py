@@ -53,6 +53,7 @@ DELIVERY = {
     "tickets",
     "ticket_events",
 }
+SUBSCRIPTIONS = {"order_terms", "subscriptions", "renewals", "reminders"}
 IDENTITY = "environment_identity"
 
 
@@ -132,11 +133,12 @@ def check_schema(c, s, *, migrating=False):
     allowed = (
         {"002": LEGACY}
         if s.demo
-        else {"core005": CORE | CATALOG | ORDERS | FINANCE | DELIVERY}
+        else {"core006": CORE | CATALOG | ORDERS | FINANCE | DELIVERY | SUBSCRIPTIONS}
     )
     if migrating and not s.demo:
         allowed["core001"] = CORE
         allowed["core002"] = CORE | CATALOG
+        allowed["core005"] = CORE | CATALOG | ORDERS | FINANCE | DELIVERY
         allowed["core004"] = CORE | CATALOG | ORDERS | FINANCE
         allowed["core003"] = CORE | CATALOG | ORDERS
     if version not in allowed or tables != allowed[version] | {IDENTITY}:
@@ -238,5 +240,12 @@ def grant_runtime(c, s):
         )
         c.exec_driver_sql(
             "GRANT SELECT, INSERT, UPDATE(team,state,updated_at) ON tickets TO store_app"
+        )
+        c.exec_driver_sql("GRANT SELECT, INSERT ON order_terms, renewals TO store_app")
+        c.exec_driver_sql(
+            "GRANT SELECT, INSERT, UPDATE(starts_at,ends_at,reminders) ON subscriptions TO store_app"
+        )
+        c.exec_driver_sql(
+            "GRANT SELECT, INSERT, UPDATE(status,available_at,attempts,lease,sent_at) ON reminders TO store_app"
         )
     c.exec_driver_sql("GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO store_app")

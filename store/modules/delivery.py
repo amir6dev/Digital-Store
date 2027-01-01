@@ -4,6 +4,7 @@ import re
 from datetime import timedelta
 
 from store.access import Denied, audit, roles, validate_identity
+from store.modules import subscriptions
 from store.modules.catalog import Invalid, clock, number, query, write
 from store.modules.orders import _lock, _transaction
 
@@ -182,6 +183,7 @@ def manual(engine, actor, oid, *, proof=None, assign=None):
                 id=job.id,
                 now=now,
             )
+            subscriptions.activate(c, oid, now)
             audit(c, actor, "manual", oid, "ok", "activated")
         else:
             if assign is None:
