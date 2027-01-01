@@ -3,7 +3,7 @@
 from datetime import timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from store.modules import delivery, orders
+from store.modules import delivery, orders, subscriptions
 from store.modules.catalog import Invalid, number
 
 HOME = ("خانه", "home")
@@ -48,22 +48,47 @@ def validity(days):
     return f"{days} روز" if days else "بدون محدودیت زمانی"
 
 
-def order_card(o, existing=False, mode="off", progress=None):
+def period(count, unit):
+    return f"{count} ماه تقویمی" if unit == "month" else f"{count} روز"
+
+
+def conditions(p):
+    if not p.get("term_unit"):
+        return validity(p.duration_days)
+    start = (
+        "ثبت فعال‌سازی توسط اپراتور"
+        if p.delivery_kind == "manual"
+        else "اولین ارسال موفق"
+    )
+    return (
+        f"اشتراک {period(p.term_count, p.term_unit)} · شروع از {start}\n"
+        "خرید دوباره همین پلن، اشتراک فعال را از پایان اعتبار و اشتراک منقضی را از فعال‌سازی جدید تمدید می‌کند. تمدید خودکار نیست."
+    )
+
+
+def order_card(o, existing=False, mode="off", progress=None, term=None):
     lines = []
     if existing and o.state in ("reserved", "payment_pending"):
         lines.append(
             "یک سفارش فعال دارید. برای ثبت سفارش دیگر، ابتدا وضعیت این سفارش را بررسی کنید."
         )
+    duration = (
+        f"اشتراک {period(term.term_count, term.term_unit)}"
+        if term
+        else validity(o.duration_days)
+    )
     lines.extend(
         [
             f"سفارش {o.public_id} · {STATUS[o.state]}",
             f"{o.product} / {o.title}",
-            f"{o.stars} ⭐ · {METHOD[o.delivery]} · {validity(o.duration_days)}",
+            f"{o.stars} ⭐ · {METHOD[o.delivery]} · {duration}",
             o.description,
             f"ثبت · {local_time(o.created_at)}",
         ]
     )
     rows = []
+    if term and term.subscription_id and o.state == "paid":
+        rows.append(("جزئیات اشتراک", f"sub:{term.subscription_id}"))
     if o.state == "reserved":
         lines.extend(
             [
@@ -125,12 +150,16 @@ def order_screen(engine, user, data):
         if len(history) > 10:
             rows.append(("صفحه بعد", f"orders:{page + 1}"))
         return ("سفارش‌های من" if history else "سفارشی در این صفحه نیست."), rows + [HOME]
-    if route == "order":
-        o = orders.detail(engine, user, number(arg))
+
+    def show(o, existing=False):
         info = delivery.progress(engine, user, o.id) if o.state == "paid" else None
-        return order_card(o, mode=mode, progress=info)
+        term = subscriptions.order_info(engine, user, o.id)
+        return order_card(o, existing, mode, info, term)
+
+    if route == "order":
+        return show(orders.detail(engine, user, number(arg)))
     if route == "cancelorder":
-        return order_card(orders.cancel(engine, user, number(arg)), mode=mode)
+        return show(orders.cancel(engine, user, number(arg)))
     if route == "review":
         result = orders.prepare(engine, user, number(arg))
     elif route == "confirm":
@@ -138,7 +167,7 @@ def order_screen(engine, user, data):
     else:
         raise Invalid("دکمه معتبر نیست.")
     if result.order:
-        return order_card(result.order, result.status == "existing", mode)
+        return show(result.order, result.status == "existing")
     if result.status == "quote":
         p = result.plan
         notice = {
@@ -150,7 +179,7 @@ def order_screen(engine, user, data):
         return (
             f"تأیید شرایط رزرو · نسخه {orders.TERMS_VERSION}\n"
             f"{p.product} / {p.title}\n{p.description}\n"
-            f"{METHOD[p.delivery_kind]} · {validity(p.duration_days)}\n"
+            f"{METHOD[p.delivery_kind]} · {conditions(p)}\n"
             f"قیمت نهایی · {p.stars} ⭐\n\n"
             f"بعد از تأیید، موجودی برای {minutes} دقیقه رزرو می‌شود. تا پایان مهلت می‌توانید رزرو را لغو کنید. "
             f"{notice}\n"

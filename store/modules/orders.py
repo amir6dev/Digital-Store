@@ -161,7 +161,8 @@ def _pending_activation(c, buyer, p):
 
 
 def _quote(p, c, buyer):
-    end = None
+    # Keep unexpired one-time quotes from core005 compatible.
+    terms = []
     if p.get("term_unit"):
         end = query(
             c,
@@ -169,6 +170,11 @@ def _quote(p, c, buyer):
             buyer=buyer,
             v=p.id,
         ).scalar()
+        terms = [
+            p.term_unit,
+            p.term_count,
+            as_datetime(end).isoformat() if end else None,
+        ]
 
     return json.dumps(
         [
@@ -182,9 +188,7 @@ def _quote(p, c, buyer):
             p.stars,
             p.get("delivery_kind", "license"),
             p.get("file_version"),
-            p.get("term_unit"),
-            p.get("term_count"),
-            as_datetime(end).isoformat() if end else None,
+            *terms,
             TERMS_VERSION,
             duration(c).total_seconds(),
         ],

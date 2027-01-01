@@ -4,12 +4,14 @@ from decimal import Decimal
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+from store import subscription_ui
 from store.access import Denied, roles
 from store.modules import catalog as cat
 from store.modules import inventory as inv
+from store.modules import subscriptions
 from store.modules.catalog import Invalid, number, query, require
 from store.modules.orders import as_datetime, latest
-from store.order_ui import HISTORY, METHOD, order_screen, validity
+from store.order_ui import HISTORY, METHOD, conditions, order_screen
 
 HOME = ("خانه", "home")
 ADMIN = ("مدیریت", "admin")
@@ -20,6 +22,10 @@ HELP = """برای ساخت یا ویرایش، الگوها را در پیام 
 /product 1 | ویرایشگر | توضیح و شرایط استفاده
 /plan 1 | KEY30 | سی روزه | 30 | 90 | 5
 /supplier تأمین نمونه
+
+فقط مالک می‌تواند قبل از انتشار و ثبت اولین سفارش، پلن را اشتراکی کند.
+/subscription 1 | month | 1
+/subscription 2 | day | 30
 
 ترتیب پلن، شناسه محصول، شناسه انگلیسی، عنوان، روز اعتبار (۰ برای بدون محدودیت)، قیمت به استارز و آستانه است.
 
@@ -53,7 +59,7 @@ def card(p, mode="off"):
         "test": "محیط آزمایشی تلگرام · تحویل آزمایشی",
         "live": "پرداخت با استارز",
     }[mode]
-    duration = validity(p.duration_days)
+    duration = conditions(p)
     stock = f"{p.qty} عدد" if p.qty else "ناموجود"
     return (
         f"{p.category} / {p.product}\n{p.title}\n{p.description}\n\n"
@@ -123,6 +129,9 @@ def browse(c, user, route, key, index):
         rows.insert(min(2, len(rows)), HISTORY)
     if c.get_execution_options().get("stars_mode", "off") != "off":
         rights = roles(c, user)
+        rows.append(subscription_ui.MY)
+        if rights & {"owner", "finance"}:
+            rows.append(subscription_ui.REPORT)
         rows.extend([("پشتیبانی پرداخت", "paysupport"), ("تیکت‌های من", "tickets")])
         if rights & {"owner", "support", "finance"}:
             rows.append(("صف تیکت‌ها", "desk"))
@@ -342,8 +351,13 @@ def command(engine, user, message):
         "price": 3,
         "edit": 4,
     }
-    if name == "orders":
-        return "orders"
+    if name in ("orders", "subscriptions", "dashboard"):
+        return name
+    if name == "subscription":
+        if len(args) != 3:
+            raise Invalid("نمونه تنظیم اشتراک\n/subscription 12 | month | 1")
+        subscriptions.configure(engine, user, *args)
+        return f"plan:{number(args[0])}"
     if name not in arity:
         return "admin" if name == "admin" else "home"
     if len(args) != arity[name]:
@@ -365,6 +379,9 @@ def render(engine, user, data=None, message=None):
         route, raw, extra = ((data or "home").split(":") + ["", ""])[:3]
         if route in ("review", "confirm", "orders", "order", "cancelorder"):
             return order_screen(engine, user, data)
+        result = subscription_ui.screen(engine, user, route, raw)
+        if result is not None:
+            return result
         key = number(raw or "0", 0)
         if route in ("publish", "hide"):
             cat.edit(engine, user, "plan", key, "published", int(route == "publish"))

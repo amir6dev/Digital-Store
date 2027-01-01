@@ -65,7 +65,7 @@ def _schedule(c, sid, end, enabled, now):
         return
     for offset in OFFSETS:
         due = end - timedelta(days=offset)
-        if due < now:
+        if due <= now:
             continue
         query(
             c,
@@ -164,9 +164,9 @@ def refunded(c, oid):
         _rebuild(c, _locked(c, sid), clock(c))
 
 
-OWNED = """SELECT s.*,v.title,v.sku,v.published,v.term_unit,v.term_count,p.title AS product,
+OWNED = """SELECT s.*,v.title,v.sku,v.published AND p.active AND g.active AS published,v.term_unit,v.term_count,p.title AS product,
     s.ends_at>:now AS active
-    FROM subscriptions s JOIN variants v ON v.id=s.variant_id JOIN products p ON p.id=v.product_id
+    FROM subscriptions s JOIN variants v ON v.id=s.variant_id JOIN products p ON p.id=v.product_id JOIN categories g ON g.id=p.category_id
     JOIN memberships m ON m.id=s.buyer_id JOIN users u ON u.id=m.user_id JOIN stores st ON st.id=m.store_id
     WHERE st.id=1 AND st.active AND m.active AND u.telegram_id=:user AND s.ends_at IS NOT NULL"""
 

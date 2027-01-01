@@ -74,11 +74,13 @@ def test_opt_in_and_upgrade(url):
         with e.begin() as c:
             alembic.attributes.update(connection=c, environment="test")
             command.upgrade(alembic, "core005")
-        seed(e, ["old-key"])
+        seed(e, ["old-key", "second-key"])
+        quote = orders.prepare(e, 99, 1)
         payments.bind(e, BOT, True)
         buy(e, 1)
         migrate(e, cfg)
         migrate(e, cfg)
+        assert orders.reserve(e, 99, quote.token).status == "reserved"
         assert send(e, bot())
         assert not sub.listing(e, USER)
         catalog.edit(e, 10, "plan", 1, "published", 0)
@@ -120,7 +122,12 @@ def test_early_renewal_duplicate_and_stale_offer(shop):
 
 def test_late_renewal_month_and_refund(core, monkeypatch):
     e = setup(core[0], unit="month", count=1)
-    first = datetime(2028, 1, 31, 9, tzinfo=timezone.utc)
+    import calendar
+
+    year = datetime.now(timezone.utc).year + 1
+    while not calendar.isleap(year):
+        year += 1
+    first = datetime(year, 1, 31, 9, tzinfo=timezone.utc)
     monkeypatch.setattr(worker, "clock", lambda c: first)
     buy(e, 1)
     assert send(e, bot())
@@ -128,6 +135,8 @@ def test_late_renewal_month_and_refund(core, monkeypatch):
     assert as_datetime(s.ends_at) == first.replace(month=2, day=29)
     later = first.replace(month=4, day=7)
     monkeypatch.setattr(worker, "clock", lambda c: later)
+    monkeypatch.setattr(sub, "clock", lambda c: later)
+    assert not sub.detail(e, USER, s.id).active
     _, receipt = buy(e, 2)
     assert send(e, bot())
     current = sub.detail(e, USER, s.id)
@@ -248,3 +257,44 @@ def test_owner_only_and_snapshot(core):
     sub.configure(e, 10, 1, "day", 4)
     catalog.edit(e, 10, "plan", 1, "published", 1)
     assert orders.reserve(e, USER, quote.token).status == "changed"
+
+
+def test_short_plan_no_immediate_reminder_and_retry(core, monkeypatch):
+    e = setup(core[0], count=3)
+    buy(e, 1)
+    b = bot()
+    assert send(e, b)
+    (s,) = sub.listing(e, USER)
+    assert scalar(e, "SELECT count(*) FROM reminders") == 2
+    assert not reminders.claim(e)
+    now = as_datetime(s.ends_at) - DAY
+    monkeypatch.setattr(reminders, "clock", lambda c: now)
+    b.send_message.side_effect = TimeoutError()
+    assert asyncio.run(reminders.send_one(e, b))
+    assert not reminders.claim(e)
+    now += timedelta(seconds=31)
+    b.send_message.side_effect = None
+    assert asyncio.run(reminders.send_one(e, b))
+    assert (
+        scalar(e, "SELECT count(*) FROM reminders WHERE status='sent' AND attempts=2")
+        == 1
+    )
+    assert not reminders.claim(e)
+
+
+def test_lost_worker_cannot_ack_reclaimed_notice(shop, monkeypatch):
+    e = shop
+    buy(e, 1)
+    assert send(e, bot())
+    (s,) = sub.listing(e, USER)
+    now = as_datetime(s.ends_at) - 7 * DAY
+    monkeypatch.setattr(reminders, "clock", lambda c: now)
+    first = reminders.claim(e)
+    now += timedelta(seconds=91)
+    next_job = reminders.claim(e)
+    assert next_job[1] != first[1]
+    reminders.finish(e, *first, "sent")
+    assert reminders.payload(e, BOT, *first) is None
+    assert reminders.payload(e, BOT, *next_job)["chat_id"] == USER
+    reminders.finish(e, *next_job, "sent")
+    assert scalar(e, "SELECT count(*) FROM reminders WHERE status='sent'") == 1
